@@ -11,7 +11,7 @@ import { ROSTER, TRIAGE, USER_NAME, addressedAtStart, handoffs, mentions, nameOf
 import { decide } from "./mozart";
 import { mightAskSeveral, parseSplit, splitPrompt, splitSystem, type AskQuestion } from "./ask-split";
 import { recordResult } from "./usage";
-import { chatToolsFor, quickAnswer, runAgent, SMALL_JOB, type Run, type RunResult } from "./runner";
+import { chatToolsFor, JOB_MODELS, quickAnswer, runAgent, SMALL_JOB, type Run, type RunResult } from "./runner";
 import { sandboxActive } from "./sandbox";
 import { parseTask } from "./tasks";
 import { defaultPermissionMode, permissionModeOf } from "./permission-mode";
@@ -78,6 +78,12 @@ if (firstChatSessions) {
   saveAgentSessions();
   saveChannels();
 }
+
+/** What a teammate's jobs run on when it picks no model: its agent file's ("inherit" leaves it to Claude Code). */
+const jobModelOf = (agentId: string) => {
+  const m = readAgent(agentId).model;
+  return m && m !== "inherit" ? m : undefined;
+};
 
 /** A teammate saying something to you by name: it waits on you (meta.ask). Not its "checking…" lines or cards. */
 const asksYou = (m: Omit<Message, "id" | "ts">) =>
@@ -300,6 +306,7 @@ export class Team {
     ch.waitingOn = undefined;
     saveChannels();
     this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
+    this.closePauses(ch);
     if (ch.dm) {
       if (!target && waitingOn === ch.dm) this.closeLatestAsk(ch, ch.dm, msg);
       if (ch.status !== "archived" && teammate(ch.dm)) this.wake(ch, ch.dm, msg);
@@ -338,7 +345,7 @@ export class Team {
       // A message for a teammate by name that it answers, and a teammate's message nobody needs to answer, keep no note:
       // that's the usual case.
       if (d.react.length || (!addressed && (msg.author === "user" || d.to.length))) {
-        msg.meta = { ...msg.meta, routedTo: d.to, routeWhy: d.by === "mozart" ? `Mozart: ${d.why}` : d.why };
+        msg.meta = { ...msg.meta, routedTo: d.to, routeWhy: d.by === "mozart" ? `Mozart: ${d.why}` : d.why, routeBy: d.by };
         if (d.react.length) msg.meta.routeReact = d.react.map((r) => r.by);
         saveMessages(ch.id);
         this.emit({ type: "update", channelId: ch.id, message: msg });
@@ -614,13 +621,73 @@ export class Team {
     }
   }
 
+  /**
+   * The chat is out of turns: the teammate waits for you. One pause message per stop, with every teammate it held back,
+   * so its Continue button wakes them all. A stop is the time since your last message.
+   */
+  private hold(ch: Channel, agentId: string) {
+    const all = messages.get(ch.id) ?? [];
+    const since = all.slice(all.findLastIndex((m) => m.author === "user") + 1);
+    const p = since.findLast((m) => m.meta?.paused?.status === "pending");
+    // Kept on the message, not only in `causes`: a restart in between still puts its answer in the right thread.
+    const held = { id: agentId, ...(this.causes.has(`${ch.id}:${agentId}`) && { cause: this.causes.get(`${ch.id}:${agentId}`) }), seen: ch.lastSeen[agentId] ?? -1 };
+    if (!p) {
+      this.post(ch, { author: "system", text: `Paused after ${MAX_TURNS_PER_USER_MESSAGE} turns. Reply to keep the team going.`, meta: { paused: { agents: [held], status: "pending" } } });
+      return;
+    }
+    const agents = p.meta!.paused!.agents;
+    const i = agents.findIndex((a) => (typeof a === "string" ? a : a.id) === agentId);
+    if (i >= 0) agents[i] = held;
+    else agents.push(held);
+    saveMessages(ch.id);
+  }
+
+  /** Your message closes the pauses in the channel: it's what wakes the team now, and an old Continue would uncap it. */
+  private closePauses(ch: Channel) {
+    let closed = false;
+    for (const m of messages.get(ch.id) ?? []) {
+      if (m.meta?.paused?.status !== "pending") continue;
+      m.meta.paused.status = "replied";
+      closed = true;
+      this.emit({ type: "update", channelId: ch.id, message: m });
+    }
+    if (closed) saveMessages(ch.id);
+  }
+
+  /** Continue on a pause message: as if you replied, without a message. The teammates it held back carry on. */
+  continueAfterPause(ch: Channel, messageId: string): string | undefined {
+    const all = messages.get(ch.id) ?? [];
+    const at = all.findIndex((m) => m.id === messageId);
+    const msg = all[at];
+    const p = msg?.meta?.paused;
+    if (!msg || !p) return "That pause is gone.";
+    // A pause your message closed (or one from before a message of yours, should one have slipped by) stays closed.
+    if (p.status === "replied" || all.slice(at + 1).some((m) => m.author === "user")) {
+      if (p.status === "pending") this.closePauses(ch);
+      return "You already replied.";
+    }
+    if (p.status !== "pending") return "Already continued.";
+    if (ch.status === "archived") return "This channel is archived.";
+    p.status = "continued";
+    saveMessages(ch.id);
+    this.emit({ type: "update", channelId: ch.id, message: msg });
+    this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
+    for (const held of p.agents) {
+      const a = typeof held === "string" ? { id: held } : held;
+      // Only one still held: it has read nothing more since the pause (a turn here since, after a tool approval say,
+      // already caught up). A reset session or a failed turn puts lastSeen back, which still needs the wake. One at work in another channel is woken anyway: `wake` queues it there.
+      if (!teammate(a.id) || (a.seen !== undefined && (ch.lastSeen[a.id] ?? -1) > a.seen)) continue;
+      this.wake(ch, a.id, a.cause ? all.find((m) => m.id === a.cause) : undefined);
+    }
+  }
+
   /** One turn of the teammate's chat session for this channel. False when there was nothing to do. */
   private start(ch: Channel, agentId: string): boolean {
     const key = `${ch.id}:${agentId}`;
     const left = this.turnsLeft.get(ch.id) ?? 0;
     if (left <= 0) {
       this.setActivity(ch, agentId, null);
-      this.post(ch, { author: "system", text: `Paused after ${MAX_TURNS_PER_USER_MESSAGE} turns. Reply to keep the team going.` });
+      this.hold(ch, agentId);
       return false;
     }
     const all = messages.get(ch.id) ?? [];
@@ -695,7 +762,7 @@ export class Team {
         tools: chatTools,
         mcpConfig: JSON.stringify({
           mcpServers: {
-            team: { command: jobToolsCommand()[0], args: jobToolsCommand().slice(1), env: { HARMONIA_URL: this.serverUrl, HARMONIA_TURN: token } },
+            team: { command: jobToolsCommand()[0], args: jobToolsCommand().slice(1), env: { HARMONIA_URL: this.serverUrl, HARMONIA_TURN: token, HARMONIA_JOB_MODEL: jobModelOf(agentId) ?? "" } },
           },
         }),
       },
@@ -957,10 +1024,14 @@ export class Team {
   }
 
   /** `prompt` is what the job is told when it differs from the brief shown on its card (feedback jobs). */
-  private startJob(ch: Channel, agentId: string, input: { title: string; brief: string; done_when?: string; approved_actions?: string[]; continue_job?: string; feedback?: boolean; size?: string }, prompt?: string): string {
+  private startJob(ch: Channel, agentId: string, input: { title: string; brief: string; done_when?: string; approved_actions?: string[]; continue_job?: string; feedback?: boolean; model?: string }, prompt?: string): string {
+    if (input.model && !JOB_MODELS.includes(input.model)) return `There's no model "${input.model}" for a job: use ${JOB_MODELS.map((m) => `"${m}"`).join(" or ")}.`;
     const prev = input.continue_job ? ch.jobs.find((j) => j.id === input.continue_job && j.agentId === agentId && j.kind === "job") : undefined;
     if (input.continue_job && !prev) return `There's no job ${input.continue_job} of yours to continue.`;
     if (prev?.status === "running") return `Job ${prev.id} is still running.`;
+    // The teammate's pick; else a continued job's own (switching makes it re-read its whole session); else the agent file's.
+    const legacySmall = !input.model && prev?.size === "small";
+    const model = input.model ?? prev?.model ?? (legacySmall ? undefined : jobModelOf(agentId));
     const job: Job = {
       id: `j${ch.nextJob++}`,
       kind: "job",
@@ -973,7 +1044,8 @@ export class Team {
       cost: 0,
       allowed: [...(prev?.allowed ?? [])],
       ...(input.feedback && { feedback: true }),
-      ...((input.size ? input.size === "small" : prev?.size === "small") && { size: "small" as const }),
+      ...(legacySmall && { size: "small" as const }),
+      ...(model && { model }),
       ...(prev?.baseline && { baseline: prev.baseline }),
     };
     ch.jobs.push(job);
@@ -1005,6 +1077,7 @@ export class Team {
   private runJob(ch: Channel, job: Job, prompt: string, resume: boolean, fresh?: string) {
     const key = `${ch.id}:${job.id}`;
     Object.assign(job, { status: "running", activity: "starting", endedAt: undefined });
+    job.permissionMode = permissionModeOf(ch);
     saveChannels();
     this.emitJob(ch, job);
 
@@ -1016,9 +1089,9 @@ export class Team {
       resume,
       title: jobTitle(ch, job.agentId, job.title),
       allowedTools: [...ch.allowedTools, ...job.allowed],
-      permissionMode: CLAUDE_PERMISSION_MODE[permissionModeOf(ch)],
+      permissionMode: CLAUDE_PERMISSION_MODE[job.permissionMode],
       systemPrompt: jobPrompt(ch, job.agentId),
-      ...(job.size === "small" && SMALL_JOB),
+      ...(job.size === "small" ? SMALL_JOB : job.model ? { model: job.model } : {}),
       onActivity: (s) => {
         job.activity = s;
         this.emitJob(ch, job);

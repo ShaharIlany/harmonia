@@ -13,6 +13,8 @@ import feedbackJs from "./public/feedback.js" with { type: "file" };
 import markdownJs from "./public/markdown.js" with { type: "file" };
 import transcriptJs from "./public/transcript.js" with { type: "file" };
 import transcriptHtml from "./public/transcript.html" with { type: "file" };
+import listsJs from "./public/lists.js" with { type: "file" };
+import cardsJs from "./public/cards.js" with { type: "file" };
 import styleCss from "./public/style.css" with { type: "file" };
 import rubikTtf from "./public/fonts/Rubik.ttf" with { type: "file" };
 import type { ServerWebSocket } from "bun";
@@ -23,7 +25,7 @@ import { CLAUDE, onUsage, probeUsage, type Usage } from "./runner";
 import { CHANNEL_STATUSES, PERMISSION_MODES, agentSessions, channels, createChannel, dmOf, messages, saveChannels, saveMessages,type Channel, type ChannelStatus, type Message } from "./store";
 import { CLICKUP_TASK_PREFIX, CLICKUP_WORKSPACE } from "./paths";
 import { setting } from "./env";
-import { applyUpdate, checkForUpdates, noteActivity, startUpdates, updateStatus, type UpdateStatus } from "./updates";
+import { applyUpdate, cantRestart, checkForUpdates, noteActivity, restartPending, restartWhenIdle, startUpdates, updateStatus, type UpdateStatus } from "./updates";
 import { DEFAULT_CWD, TEAM_AGENTS, Team, allChannels, defaultPermissionMode, jobTitle,type Event } from "./team";
 import { SlackBridge, type SlackEvent } from "./slack";
 import { claudeProjects } from "./projects";
@@ -49,6 +51,8 @@ const PUBLIC: Record<string, string> = {
   "markdown.js": markdownJs,
   "transcript.js": transcriptJs,
   "transcript.html": transcriptHtml as unknown as string,
+  "lists.js": listsJs,
+  "cards.js": cardsJs,
   "style.css": styleCss,
   "fonts/Rubik.ttf": rubikTtf,
 };
@@ -98,6 +102,7 @@ const slack = new SlackBridge({
   feedback: (ch, messageId, text) => team.feedback(ch, messageId, text, { via: "slack" }),
   decideTools: (ch, messageId, decision) => team.decideTools(ch, messageId, decision),
   decide: (ch, messageId, decision) => team.decide(ch, messageId, decision),
+  continueAfterPause: (ch, messageId) => team.continueAfterPause(ch, messageId),
   openSession: (ch, jobId) => openJobSession(ch, jobId),
   channelCreated: (channel) => broadcast({ type: "channel", channel }),
   channelChanged: (channel) => broadcast({ type: "channel", channel }),
@@ -340,10 +345,19 @@ Bun.serve({
 
       // ----- Setup check and settings.json (setup.ts) -----
       if (p === "/api/setup" && !post) return json({ checks: await setupChecks(() => cliAuth(true), updateStatus()) });
-      if (p === "/api/settings" && !post) return json(readSettings());
+      // With the default permission mode in effect now, which the page shows and the channel header marks, and whether
+      // a restart for the settings can happen (and who it waits for).
+      const restartState = () => ({ cant: cantRestart(), working: working(), pending: restartPending() });
+      if (p === "/api/settings" && !post) return json({ ...readSettings(), defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
       if (p === "/api/settings" && post) {
         const r = saveSettings(body);
-        return "error" in r ? json(r, 400) : json(r);
+        return "error" in r ? json(r, 400) : json({ ...r, defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
+      }
+      if (p === "/api/restart" && post) {
+        const err = restartWhenIdle();
+        if (err) return json({ error: err }, 409);
+        const n = working();
+        return json({ message: n ? `Harmonia restarts when the ${n} teammate${n === 1 ? " or job" : "s or jobs"} working now ${n === 1 ? "is" : "are"} done.` : "Restarting…", restartState: restartState() });
       }
 
       // ----- Slack -----
@@ -385,6 +399,11 @@ Bun.serve({
       // Your Claude projects (projects.ts), offered as a new channel's folder.
       if (p === "/api/projects") return json(claudeProjects());
 
+      // The New channel box checks its folder as you type.
+      if (p === "/api/folder-check" && post) {
+        const path = String(body.path ?? "").trim();
+        return json({ exists: !!path && existsSync(path) && statSync(path).isDirectory() });
+      }
       if (p === "/api/channels" && post) {
         const name = String(body.name ?? "").trim();
         const cwd = String(body.cwd ?? "").trim() || DEFAULT_CWD;
@@ -501,7 +520,7 @@ Bun.serve({
         return Response.json({ ...page, ...info }, { headers: { "cache-control": "no-store" } });
       }
 
-      const m = p.match(/^\/api\/channels\/([^/]+)\/(messages|stop|stop-job|permission|permission-mode|tools|open-session|retry|status|task|open-task|open-folder|react|feedback|ask|ask-split)$/);
+      const m = p.match(/^\/api\/channels\/([^/]+)\/(messages|stop|stop-job|permission|permission-mode|tools|open-session|retry|continue|status|task|open-task|open-folder|react|feedback|ask|ask-split)$/);
       const ch = m && channels.get(m[1]);
       if (!m || !ch) return json({ error: "not found" }, 404);
 
@@ -582,6 +601,10 @@ Bun.serve({
       if (m[2] === "tools" && post) {
         if (!["approved", "denied"].includes(body.decision)) return json({ error: "bad decision" }, 400);
         const err = team.decideTools(ch, String(body.messageId), body.decision);
+        return err ? json({ error: err }, 409) : json({ ok: true });
+      }
+      if (m[2] === "continue" && post) {
+        const err = team.continueAfterPause(ch, String(body.messageId));
         return err ? json({ error: err }, 409) : json({ ok: true });
       }
       if (m[2] === "retry" && post) {
