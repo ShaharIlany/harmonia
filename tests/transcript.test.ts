@@ -192,3 +192,36 @@ test("a session file is found by its folder, or by looking, and never outside th
   rmSync(join(root, "-other-folder", `${b}.jsonl`));
   expect(sessionFile("/changed/since", b, root)).toBeUndefined();
 });
+
+test("a file over 1 MB is read on, page after page, until the offset reaches the size", async () => {
+  const lines = Array.from({ length: 300 }, (_, i) => says(`line ${i} ${"x".repeat(10_000)}`)); // 3 MB
+  const f = fresh(lines.join(""));
+  const first = await readTranscript(f, 0);
+  expect(first.offset).toBeLessThan(first.size); // one request doesn't give it all: the page must ask again
+  expect(first.entries.length).toBeLessThan(300);
+  const got = [...first.entries];
+  let at = first.offset;
+  for (let i = 0; i < 10 && at < first.size; i++) {
+    const p = await readTranscript(f, at);
+    expect(p.offset).toBeGreaterThan(at);
+    got.push(...p.entries);
+    at = p.offset;
+  }
+  expect(at).toBe(first.size);
+  expect(texts(got).map((t) => t.split(" ")[1])).toEqual(Array.from({ length: 300 }, (_, i) => String(i)));
+});
+
+test("Load earlier steps over a line longer than a page, with a note, and then goes on", async () => {
+  const f = fresh(user("start") + says("before the long one") + says("x".repeat(3 << 20)) + says("after one") + says("after two"));
+  const tail = await readTranscript(f);
+  expect(texts(tail.entries)).toEqual(["after one", "after two"]); // the long line isn't in the tail
+  expect(tail.start).toBeGreaterThan(0);
+  const skip = await readTranscript(f, undefined, tail.start);
+  expect(skip.entries).toHaveLength(1);
+  expect(skip.entries[0]).toMatchObject({ k: "note" });
+  expect(skip.start).toBeLessThan(tail.start);
+  expect(skip.offset).toBe(tail.start);
+  const rest = await readTranscript(f, undefined, skip.start);
+  expect(texts(rest.entries)).toEqual(["start", "before the long one"]);
+  expect(rest.start).toBe(0);
+});

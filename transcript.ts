@@ -181,6 +181,17 @@ async function lineStart(file: string, at: number, limit: number): Promise<numbe
   return limit;
 }
 
+/** Where the line that ends at `to` (a line start) begins: back past newlines, a window at a time. */
+async function lineBefore(file: string, to: number): Promise<number> {
+  for (let end = to - 1; end > 0; ) {
+    const from = Math.max(0, end - WINDOW);
+    const i = (await bytes(file, from, end)).lastIndexOf(10);
+    if (i >= 0) return from + i + 1;
+    end = from;
+  }
+  return 0;
+}
+
 function parse(lines: string[], skipped: number, sub: boolean): Entry[] {
   const out: Entry[] = [];
   for (const l of lines) {
@@ -202,6 +213,11 @@ export async function readTranscript(file: string, after?: number, before?: numb
   if (before !== undefined) {
     const to = Math.min(before, size);
     const start = await lineStart(file, Math.max(0, to - TAIL), to);
+    if (start >= to && to > 0) {
+      // The one line before `to` is longer than a page: step over it, or "Load earlier" would give nothing for ever.
+      const from = await lineBefore(file, to);
+      return { entries: parse([], to - from, sub), offset: to, start: from, size };
+    }
     const r = await readLines(file, start, to, to - start);
     return { entries: parse(r.lines, r.skipped, sub), offset: to, start, size };
   }

@@ -39,6 +39,7 @@
     let busy = false; // a request is out
     let errors = 0;
     let timer;
+    let behind = false; // the last page ended before the end of the file: more to read now, whatever the status
     let stuck = true; // following the end
     let lastKind = "";
     let subs = {};
@@ -149,6 +150,7 @@
         lastKind = kind;
         const h = list.scrollHeight;
         items.prepend(frag);
+        chunk.loaded = true; // the user asked for it: trim() leaves the transcript alone from here
         chunks.unshift(chunk);
         list.scrollTop += list.scrollHeight - h; // what you were reading stays where it was
       } else {
@@ -174,7 +176,7 @@
 
     const settle = () => {
       // The job is over: a call with no result won't get one.
-      if (status === "running") return;
+      if (status === "running" || behind) return;
       for (const p of pending.values()) {
         p.pend.textContent = "no result";
         p.pend.title = "The job ended before it came back";
@@ -199,10 +201,11 @@
         loaded = true;
         add(page.entries, page.start, false);
       } else if (fresh) add(page.entries, page.start, false);
+      behind = page.offset > offset && page.offset < page.size;
       offset = page.offset;
       attachSubs();
       settle();
-      trim();
+      if (fresh && wasStuck && !chunks.some((c) => c.loaded)) trim(); // never under a reader, nor what they loaded
       earlier.hidden = !(chunks.length && chunks[0].from > 0);
       if (!fresh) return;
       if (wasStuck) toBottom();
@@ -232,23 +235,24 @@
           empty.hidden = false;
           empty.textContent = "This job isn't kept any more.";
           status = "gone";
+          behind = false;
         } else if (++errors >= 3) lost.hidden = false;
       } finally {
         busy = false;
       }
     }
 
-    // One request at a time; the next waits for the last one's answer. It stops when the job is over (the answer that
-    // says so has all of it), and while the page is hidden.
+    // One request at a time; the next waits for the last one's answer. A page holds at most 1 MB, so it goes on at once
+    // while there is more in the file; once the job is over and it has all of it, it stops. Also while the page is hidden.
     async function poll() {
       clearTimeout(timer);
       if (dead || busy || finished) return;
       await once();
-      if (dead || status !== "running" || finished) return;
-      if (document.visibilityState === "visible") timer = setTimeout(poll, errors >= 3 ? SLOW_MS : POLL_MS);
+      if (dead || finished || status === "gone" || (status !== "running" && !behind)) return;
+      if (document.visibilityState === "visible") timer = setTimeout(poll, behind && !errors ? 0 : errors >= 3 ? SLOW_MS : POLL_MS);
     }
     let finished = false;
-    const visible = () => document.visibilityState === "visible" && status === "running" && poll();
+    const visible = () => document.visibilityState === "visible" && (status === "running" || behind) && poll();
     document.addEventListener("visibilitychange", visible);
 
     earlier.onclick = async () => {
@@ -269,7 +273,10 @@
         finished = true;
         clearTimeout(timer);
         while (busy && !dead) await new Promise((r) => setTimeout(r, 50));
-        if (!dead) await once();
+        while (!dead) {
+          await once();
+          if (!behind || errors) break; // all of it, or it can't be read
+        }
       },
       destroy() {
         dead = true;
