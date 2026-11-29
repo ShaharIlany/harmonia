@@ -324,6 +324,8 @@ function cleanOld() {
     for (const f of readdirSync(APP)) if (f.endsWith(".old")) rmSync(join(APP, f), { force: true });
   } catch {}
 }
+/** The certificate macapp/signing-identity.sh makes in the login keychain. */
+const SIGNING_IDENTITY = "Harmonia Local Signing";
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 // ---------- Releases ----------
@@ -413,9 +415,12 @@ async function getRelease(rel?: Release) {
     const got: Build = JSON.parse(readFileSync(WIN ? join(next, "build.json") : join(next, "Contents", "Resources", "build.json"), "utf8"));
     if (got.version !== v) throw new Error(`the download is version ${got.version}, not ${v}`);
     if (!WIN) {
-      // Files the app downloads itself aren't quarantined; clear it anyway, then sign the whole app again (ad hoc).
+      // Files the app downloads itself aren't quarantined; clear it anyway, then sign the whole app again. With the
+      // certificate macapp/build.sh --install made, the signature is the same on every update and macOS keeps the app's
+      // permissions; ad hoc is a new identity each time, so they'd be asked again.
       await sh(["xattr", "-dr", "com.apple.quarantine", next]).catch(() => {});
-      await sh(["codesign", "--force", "--deep", "--sign", "-", next]);
+      const known = await sh(["security", "find-certificate", "-c", SIGNING_IDENTITY]).then(() => true, () => false);
+      await sh(["codesign", "--force", "--deep", "--sign", known ? SIGNING_IDENTITY : "-", next]);
     }
     log(`downloaded ${rel.tag_name}`);
     set({ state: "ready", detail: undefined });
