@@ -590,11 +590,18 @@
 
   function refreshJobCards(chId, jobId) {
     if (chId !== S.current || S.view !== "channel") return;
+    // A running job's card is drawn again every few seconds. The thread stays where it was: at the end if you were there
+    // (the card can come back a different height), else at the same place.
+    const thread = $("messages");
+    const atEnd = stuck || nearBottom();
+    const top = thread.scrollTop;
     document.querySelectorAll(`.job[data-job="${jobId}"]`).forEach((el) => {
       const open = el.querySelector("details[open]");
       el.outerHTML = jobCard(currentChannel(), jobId);
       if (open) document.querySelector(`.job[data-job="${jobId}"] details`)?.setAttribute("open", "");
     });
+    if (atEnd) toBottom();
+    else thread.scrollTop = top;
   }
 
   function dayDivider(m, prev) {
@@ -986,6 +993,7 @@
   // ---------- Typing bar ----------
   function renderTyping() {
     const act = S.activity[S.current] || {};
+    const atEnd = stuck || nearBottom();
     // A typing bubble per teammate, like WhatsApp; what they're actually doing is in the tooltip and the sessions panel.
     $("typing").innerHTML = Object.entries(act)
       .map(([id, status]) => {
@@ -997,6 +1005,9 @@
           <button class="btn ghost sm stop" data-stop="${id}" title="Stop ${esc(t.name)}">${ic("stop", "xs")}Stop</button></div>`;
       })
       .join("");
+    // The bar takes its height from the thread: when a row opens or closes, the end of the thread slides out of sight
+    // under it while scrollTop stays. Keep the end in view if you were there.
+    if (atEnd) toBottom();
     renderSubtitle();
   }
   $("typing").addEventListener("click", (e) => {
