@@ -11,6 +11,8 @@ import notificationsJs from "./public/notifications.js" with { type: "file" };
 import pictureViewerJs from "./public/picture-viewer.js" with { type: "file" };
 import feedbackJs from "./public/feedback.js" with { type: "file" };
 import markdownJs from "./public/markdown.js" with { type: "file" };
+import transcriptJs from "./public/transcript.js" with { type: "file" };
+import transcriptHtml from "./public/transcript.html" with { type: "file" };
 import listsJs from "./public/lists.js" with { type: "file" };
 import cardsJs from "./public/cards.js" with { type: "file" };
 import styleCss from "./public/style.css" with { type: "file" };
@@ -28,6 +30,7 @@ import { DEFAULT_CWD, TEAM_AGENTS, Team, allChannels, defaultPermissionMode, job
 import { SlackBridge, type SlackEvent } from "./slack";
 import { claudeProjects } from "./projects";
 import { fixLedger, usageSummary } from "./usage";
+import { readTranscript, sessionFile, subagentFile, subagents } from "./transcript";
 import { readSettings, saveSettings, setupChecks } from "./setup";
 import { INLINE_IMAGE, MAX_FILE, attachmentPath, dropUnsent, fileSize, findAttachment, saveAttachment, stage, takeStaged } from "./attachments";
 
@@ -46,6 +49,8 @@ const PUBLIC: Record<string, string> = {
   "picture-viewer.js": pictureViewerJs,
   "feedback.js": feedbackJs,
   "markdown.js": markdownJs,
+  "transcript.js": transcriptJs,
+  "transcript.html": transcriptHtml as unknown as string,
   "lists.js": listsJs,
   "cards.js": cardsJs,
   "style.css": styleCss,
@@ -55,6 +60,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Only this page may drive the team: the agents can edit files and run commands.
 const ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
+// A page on another site can point its own name at 127.0.0.1 (DNS rebinding) and then read any GET without an Origin
+// check. Its requests still carry its own name in Host, so reading needs Host to be this server's.
+const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 
 const sockets = new Set<ServerWebSocket<unknown>>();
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
@@ -249,7 +257,12 @@ Bun.serve({
     message: () => {},
   },
   async fetch(req, server) {
-    const url = new URL(req.url);
+    let url: URL;
+    try {
+      url = new URL(req.url);
+    } catch {
+      return new Response("Bad request", { status: 400 }); // no Host header: nothing to answer
+    }
     const p = url.pathname;
 
     if (p === "/ws") {
@@ -289,6 +302,7 @@ Bun.serve({
     }
 
     if (p.startsWith("/api/")) {
+      if (req.method === "GET" && !HOSTS.has(req.headers.get("host") ?? "")) return json({ error: "forbidden" }, 403);
       if (req.method !== "GET") {
         if (!ORIGINS.has(req.headers.get("origin") ?? "") || !req.headers.get("content-type")?.includes("application/json"))
           return json({ error: "forbidden" }, 403);
@@ -478,6 +492,32 @@ Bun.serve({
         if (!f[3] || !post) return json({ error: "not found" }, 404);
         const r = await (f[3] === "reveal" ? revealPath(path) : openPath(path));
         return r.code === 0 ? json({ ok: true }) : json({ error: `Couldn't open ${file.name}.` }, 500);
+      }
+
+      // A job's transcript, read from its Claude Code session file: what the page asks for is a channel, a job (both
+      // looked up here) and byte offsets, never a path.
+      const tr = p.match(/^\/api\/channels\/([^/]+)\/jobs\/([^/]+)\/transcript$/);
+      if (tr && !post) {
+        const tch = channels.get(tr[1]);
+        const job = tch && /^j\d+$/.test(tr[2]) ? tch.jobs.find((j) => j.id === tr[2]) : undefined;
+        if (!tch || !job) return json({ error: "No such job." }, 404);
+        const num = (name: string) => {
+          const v = url.searchParams.get(name);
+          return v === null ? undefined : /^\d{1,15}$/.test(v) ? Number(v) : NaN;
+        };
+        const after = num("after");
+        const before = num("before");
+        const sub = url.searchParams.get("sub");
+        if (Number.isNaN(after) || Number.isNaN(before)) return json({ error: "after and before are byte offsets." }, 400);
+        // The status is read before the file: a page that is told the job ended has then been given all of it.
+        const who = teammate(job.agentId);
+        const info = { status: job.status, job: { id: job.id, title: job.title, agent: who && { name: who.name, color: who.color } } };
+        const main = sessionFile(tch.cwd, job.sessionId);
+        const file = main && (sub === null ? main : subagentFile(main, sub));
+        const none = { entries: [], offset: 0, start: 0, size: 0, missing: true as const };
+        // A file that goes away or can't be read between the lookup and the read is a page too, not a 500.
+        const page = file ? await readTranscript(file, after, before, sub !== null).then((r) => ({ ...r, subs: subagents(main!) }), () => ({ ...none, unreadable: true as const })) : none;
+        return Response.json({ ...page, ...info }, { headers: { "cache-control": "no-store" } });
       }
 
       const m = p.match(/^\/api\/channels\/([^/]+)\/(messages|stop|stop-job|permission|permission-mode|tools|open-session|retry|continue|status|task|open-task|open-folder|react|feedback|ask|ask-split)$/);

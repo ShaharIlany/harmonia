@@ -1,7 +1,8 @@
 import type { Subprocess } from "bun";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { STUB_PROJECTS, projectSlug } from "./projects";
 import { USER_NAME } from "./roster";
 import { setting } from "./env";
 import { guarded, PROTECTED_NOTE } from "./sandbox";
@@ -382,6 +383,40 @@ export function runAgent(o: RunOptions): Run {
   return { done, stop: () => stopTree(proc) };
 }
 
+/**
+ * A stub job's session file, in Claude Code's format and place (under the stub's own projects folder), a step at a time,
+ * so the transcript panel has something to follow. "stub-slow" in the brief makes it 30 steps, about 20 seconds.
+ */
+async function writeStubSession(o: RunOptions, stopped: () => boolean) {
+  const dir = join(STUB_PROJECTS, projectSlug(o.cwd));
+  const file = join(dir, `${o.sessionId}.jsonl`);
+  const subs = join(dir, o.sessionId, "subagents");
+  mkdirSync(subs, { recursive: true });
+  const line = (type: "user" | "assistant", content: unknown, extra: object = {}) =>
+    JSON.stringify({ type, timestamp: new Date().toISOString(), message: { role: type, content }, ...extra }) + "\n";
+  const put = (f: string, text: string) => appendFileSync(f, text);
+  put(file, line("user", o.prompt.slice(0, 600)));
+  const rounds = /stub-slow/.test(o.prompt) ? 30 : 3;
+  for (let i = 1; i <= rounds && !stopped(); i++) {
+    await Bun.sleep(i === 1 ? 300 : 650);
+    put(file, line("assistant", [{ type: "text", text: `step ${i}: looking at **README.md** and running a command.` }]));
+    put(file, line("assistant", [{ type: "tool_use", id: `toolu_${i}`, name: "Bash", input: { command: `git log -n ${i}` } }]));
+    await Bun.sleep(250);
+    put(file, line("user", [{ type: "tool_result", tool_use_id: `toolu_${i}`, content: `commit ${i}\n`.repeat(i * 3) }]));
+    if (i === 2) {
+      // A subagent: its own file, tied to the tool call by its meta file.
+      writeFileSync(join(subs, "agent-a1b2c3d4e5.meta.json"), JSON.stringify({ toolUseId: "toolu_sub", description: "Look at the logs" }));
+      put(file, line("assistant", [{ type: "tool_use", id: "toolu_sub", name: "Agent", input: { description: "Look at the logs", prompt: "Read the logs." } }]));
+      const inner = join(subs, "agent-a1b2c3d4e5.jsonl");
+      put(inner, line("user", "Read the logs.", { isSidechain: true }));
+      put(inner, line("assistant", [{ type: "tool_use", id: "toolu_in", name: "Read", input: { file_path: "app.log" } }], { isSidechain: true }));
+      put(inner, line("user", [{ type: "tool_result", tool_use_id: "toolu_in", content: "all quiet" }], { isSidechain: true }));
+      put(file, line("user", [{ type: "tool_result", tool_use_id: "toolu_sub", content: "nothing odd in the logs" }]));
+    }
+  }
+  put(file, line("assistant", [{ type: "text", text: "done: nothing to change." }]));
+}
+
 /** HARMONIA_STUB=1: canned replies, for trying the UI without spending a run. */
 function stubRun(o: RunOptions): Run {
   let stopped = false;
@@ -390,7 +425,8 @@ function stubRun(o: RunOptions): Run {
     // "stub-slow": a hold-on line, then a tool call, then 4 s of work, so the line shows.
     if (/stub-slow/.test(lastLine)) (o.onText?.("checking"), o.onTool?.("Bash", { command: "git log" }), await Bun.sleep(4000));
     o.onActivity("Read: README.md");
-    await Bun.sleep(900);
+    if (!o.chat && !o.mode && !o.ephemeral) await writeStubSession(o, () => stopped);
+    else await Bun.sleep(900);
     o.onActivity("Bash: git status");
     await Bun.sleep(900);
     const base = { sessionId: o.sessionId, isError: false, cost: 0.004, tokens: 21000, inputTotal: 20800, cacheRead: o.resume ? 20000 : 0, context: 21000 };
