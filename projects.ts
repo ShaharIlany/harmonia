@@ -16,7 +16,11 @@ export type Project = { path: string; name: string; lastAt: number };
 
 const HOME = homedir();
 const APP_SESSIONS = join(HOME, "Library/Application Support/Claude/claude-code-sessions");
-const CLI_PROJECTS = join(process.env.CLAUDE_CONFIG_DIR ?? join(HOME, ".claude"), "projects");
+export const CLI_PROJECTS = join(process.env.CLAUDE_CONFIG_DIR ?? join(HOME, ".claude"), "projects");
+/** Where stub mode keeps the session files its stub jobs write, so the transcript panel has something to show. */
+export const STUB_PROJECTS = join(DATA, "stub-claude-projects");
+/** The folder name Claude Code gives a working folder under its projects folder. */
+export const projectSlug = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, "-");
 const FRESH_FOR = 30_000; // ms the list is kept before it's read again
 const HEAD = 8_192; // bytes read from the start of an app session record: the folder is near the top
 const CLI_HEAD = 65_536; // bytes read from a terminal session's log, to find a line that says where it ran

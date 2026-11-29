@@ -580,6 +580,7 @@
         ${j.report && !run ? `<details class="report"><summary>${ic("right", "sm")}Report</summary><div class="md text" dir="${textDir(j.report)}">${window.renderMarkdown(j.report, { people: S.people })}</div></details>` : ""}
       </div>
       <div class="job-f"><span class="grow">${when}</span>
+        <button class="btn outline sm" data-transcript="${j.id}" data-ch="${ch.id}" title="What this job said and ran, live">${ic("panel", "sm")}Transcript</button>
         <button class="btn outline sm" data-open-job="${j.id}" data-ch="${ch.id}" ${run ? `disabled title="${OPEN_WHEN_DONE}"` : ""}>${ic("ext", "sm")}Open in Claude</button>
         ${run ? `<button class="btn outline sm" data-stop-job="${j.id}">${ic("stop", "sm")}Stop</button>` : ""}
       </div>
@@ -763,6 +764,7 @@
       m.meta?.replyTo && { label: "Show the quoted message", icon: "up", run: () => gotoMessage(m.meta.replyTo.id) },
       m.kind === "error" && t && !m.meta?.retried && !archived && { label: "Try again", icon: "refresh", run: () => api(`/api/channels/${S.current}/retry`, { messageId: m.id }).catch((err) => toast(err.message)) },
       job && { sep: true },
+      job && { label: `Transcript of ${job.id}`, icon: "panel", run: () => openTranscript(ch.id, job.id) },
       job && { label: `Open ${job.id} in Claude`, icon: "ext", disabled: job.status === "running", run: () => openJobSession(ch.id, job.id) },
       job && job.status === "running" && { label: `Stop ${job.id}`, icon: "stop", danger: true, run: () => api(`/api/channels/${S.current}/stop-job`, { jobId: job.id }).then((r) => toast(r.message), (err) => toast(err.message)) },
       t && { sep: true },
@@ -985,7 +987,7 @@
     const status = j.status === "running"
       ? `<span class="live">${esc(j.activity || "starting")}</span>`
       : `<span>${label.toLowerCase()} · ${ago(j.endedAt || j.startedAt)}</span>`;
-    return `<li><button class="sess" style="--c:${t.color}" data-open-job="${j.id}" data-ch="${ch.id}" title="${j.status === "running" ? OPEN_WHEN_DONE : "Open in the Claude app"}">
+    return `<li class="sess-li"><button class="btn ghost icon sm sess-tx" data-transcript="${j.id}" data-ch="${ch.id}" title="Transcript of ${esc(j.id)}" aria-label="Transcript of ${esc(j.id)}">${ic("panel", "xs")}</button><button class="sess" style="--c:${t.color}" data-open-job="${j.id}" data-ch="${ch.id}" title="${j.status === "running" ? OPEN_WHEN_DONE : "Open in the Claude app"}">
       <span class="avatar sm">${t.avatar}</span>
       <span class="two"><b><span>${j.kind === "chat" ? esc(chLabel(ch)) : esc(j.title)}</span></b>
         <span class="sub">${j.kind === "job" ? `<span class="badge mono">${esc(j.id)}</span>` : "<span>chat</span>"} · ${esc(t.name)} · ${status}</span></span>
@@ -1031,6 +1033,8 @@
     }
   }
   document.addEventListener("click", (e) => {
+    const tx = e.target.closest("[data-transcript]");
+    if (tx) return openTranscript(tx.dataset.ch, tx.dataset.transcript);
     const s = e.target.closest("[data-open-session]");
     if (s) return openAgentSession(s.dataset.openSession);
     const o = e.target.closest("[data-open-job]");
@@ -1040,6 +1044,29 @@
       st.disabled = true;
       api(`/api/channels/${S.current}/stop-job`, { jobId: st.dataset.stopJob }).then((r) => toast(r.message), (err) => toast(err.message));
     }
+  });
+
+  // ---------- Job transcript ----------
+  // A side panel with what a job's session said and ran (transcript.js). It takes the place of Sessions and Waiting on
+  // you while it's open, and closes when you leave the channel.
+  let tx; // { ch, job, view } while open
+  function openTranscript(ch, job) {
+    if (tx && tx.ch === ch && tx.job === job) return;
+    closeTranscript();
+    $("transcript").hidden = false;
+    $("app").classList.add("transcript-open");
+    const url = `/transcript.html?ch=${encodeURIComponent(ch)}&job=${encodeURIComponent(job)}`;
+    tx = { ch, job, view: window.mountTranscript($("transcript"), { ch, job, onClose: closeTranscript, onPopout: () => window.open(url, "_blank", "noopener") }) };
+  }
+  function closeTranscript() {
+    if (!tx) return;
+    tx.view.destroy();
+    tx = undefined;
+    $("transcript").hidden = true;
+    $("app").classList.remove("transcript-open");
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && tx && !e.defaultPrevented && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) closeTranscript();
   });
 
   function setSessionsOpen(open, remember = true) {
@@ -1262,6 +1289,7 @@
   const currentChannel = () => S.channels.find((c) => c.id === S.current);
 
   function showView(view) {
+    if (view !== "channel") closeTranscript();
     S.view = view;
     $("channel-view").hidden = view !== "channel";
     $("agent-view").hidden = view === "channel" || view === "slack" || view === "usage" || view === "setup";
@@ -1276,6 +1304,7 @@
 
   async function openChannel(id) {
     if (S.current !== id && replyTo) setReply(null);
+    if (tx && tx.ch !== id) closeTranscript();
     S.current = id;
     S.unread[id] = 0;
     saveUnread();

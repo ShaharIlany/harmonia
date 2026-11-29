@@ -93,3 +93,50 @@ test("a GET to /api/* with another site's Host is refused, and POST and the page
   }
   expect((await fetch(`${base}/`, { headers: { Host: "attacker.example" } })).status).toBe(200); // the page holds nothing private
 });
+
+test("a stub job's transcript is served by its channel and job, and only to this server", async () => {
+  const headers = { Origin: base, "content-type": "application/json" };
+  const getState = async () => (await (await fetch(`${base}/api/state`, { headers })).json()) as any;
+  const channel = (await getState()).channels[0];
+  await fetch(`${base}/api/channels/${channel.id}/messages`, { method: "POST", headers, body: JSON.stringify({ text: "Elliot, start a job please" }) });
+  let job: any;
+  for (const deadline = Date.now() + 25_000; Date.now() < deadline; await sleep(300)) {
+    job = (await getState()).channels[0].jobs.find((j: any) => j.status === "done");
+    if (job) break;
+  }
+  expect(job).toBeTruthy();
+  const url = (q = "", ch = channel.id, id = job.id) => `${base}/api/channels/${ch}/jobs/${id}/transcript${q}`;
+
+  const res = await fetch(url());
+  expect(res.status).toBe(200);
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(res.headers.get("access-control-allow-origin")).toBeNull(); // another origin can't read it
+  const page: any = await res.json();
+  expect(page.status).toBe("done");
+  expect(page.job.id).toBe(job.id);
+  expect(page.entries.map((e: any) => e.k)).toContain("tool");
+  expect(page.entries.map((e: any) => e.k)).toContain("result");
+  expect(Object.values(page.subs)).toEqual(["a1b2c3d4e5"]);
+
+  // Reading on from the offset gives nothing new, and the subagent's steps are in their own page.
+  const next: any = await (await fetch(url(`?after=${page.offset}`))).json();
+  expect(next.entries).toEqual([]);
+  const sub: any = await (await fetch(url("?sub=a1b2c3d4e5"))).json();
+  expect(sub.entries.map((e: any) => e.k)).toEqual(["prompt", "tool", "result"]);
+  expect((await (await fetch(url("?sub=..%2Fx"))).json() as any).missing).toBe(true);
+
+  // Not this server's Host: refused.
+  expect((await fetch(url(), { headers: { Host: "attacker.example" } })).status).toBe(403);
+
+  // Ids that aren't a job of that channel, and numbers that aren't offsets.
+  for (const id of ["..", "j1%2F..", "j1.jsonl", "J1", "j", "j99999999999999999999", "%2e%2e%2f", job.id + "%00", "j0"]) expect((await fetch(url("", channel.id, id))).status).toBe(404);
+  expect((await fetch(url("", "nope"))).status).toBe(404);
+  expect((await fetch(url("", "..%2Fdata"))).status).toBe(404);
+  for (const q of ["?after=-1", "?after=abc", "?after=1.5", "?before=x", "?after=" + "9".repeat(30)]) expect((await fetch(url(q))).status).toBe(400);
+
+  // No session file (kept somewhere else, or never written): said so, not an error.
+  const root = join(tmp, "data", "stub-claude-projects");
+  rmSync(root, { recursive: true, force: true });
+  const gone: any = await (await fetch(url())).json();
+  expect(gone).toMatchObject({ missing: true, entries: [], status: "done" });
+});

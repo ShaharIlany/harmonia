@@ -26,6 +26,16 @@ Every teammate has two kinds of Claude Code session:
   keeps that when continued. Each job also records `baseline`: the input tokens
   of its first API call, i.e. what it carries before it has done anything.
 
+**Job transcript.** The Transcript button on a job card (or in the Sessions panel)
+opens a side panel with what the job's Claude Code session did: its brief, the
+teammate's text and every tool call, collapsed to one line that opens to the input
+and result. While the job runs it follows new lines every 1.5 s; scroll up and it
+stops following and shows "New activity". Subagent calls open to their own steps.
+Long files load the end first, with "Load earlier" above. "Pop out" opens the same
+view as a page in the browser. It reads the session file Claude Code keeps on this
+Mac, so it shows nothing if that file is gone, and it doesn't show thinking. The
+transcript API only answers requests addressed to this server's own host name.
+
 **Waiting on you.** The button next to Sessions lists what the open channel needs
 from you: teammates' messages that @mention you, and the permission and tool cards
 you haven't decided. Answer from the list (it goes out as a reply, so it reaches
