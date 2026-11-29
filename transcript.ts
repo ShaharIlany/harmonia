@@ -216,6 +216,11 @@ export async function readTranscript(file: string, after?: number, before?: numb
     if (start >= to && to > 0) {
       // The one line before `to` is longer than a page: step over it, or "Load earlier" would give nothing for ever.
       const from = await lineBefore(file, to);
+      // Live reading shows a line up to MAX_LINE, so this does too; only a longer one is skipped, with a note.
+      if (to - from <= MAX_LINE) {
+        const r = await readLines(file, from, to, to - from);
+        return { entries: parse(r.lines, r.skipped, sub), offset: to, start: from, size };
+      }
       return { entries: parse([], to - from, sub), offset: to, start: from, size };
     }
     const r = await readLines(file, start, to, to - start);

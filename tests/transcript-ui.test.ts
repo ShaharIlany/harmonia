@@ -109,12 +109,32 @@ test.skipIf(!has)("Load earlier at 1500+ entries keeps what it loaded while the 
   for (let i = 0; i < 40 && !shown; i++) (shown = await page.ev(`document.querySelectorAll('.tx-items > *').length`)), shown || (await sleep(250));
   expect(shown).toBeGreaterThan(1500);
   expect(await page.ev(`!document.querySelector('.tx-earlier').hidden`)).toBe(true);
+  await page.ev(`document.querySelector('.tx-list').scrollTop = 0`); // the button is at the top: that's where a reader is
+  await sleep(200);
   await page.ev(`document.querySelector('.tx-earlier').click()`);
   await sleep(500);
   const after = await page.ev(`document.querySelectorAll('.tx-items > *').length`);
   expect(after).toBeGreaterThan(shown);
   await sleep(4000); // the job writes on: polls draw new lines, and used to cut the oldest chunk, the one just loaded
   expect(await page.ev(`document.querySelectorAll('.tx-items > *').length`)).toBeGreaterThanOrEqual(after);
-  expect(await page.ev(`document.querySelector('.tx-items').textContent.includes('Brief') || document.querySelector('.tx-prompt') !== null`)).toBe(true);
+  expect(await page.ev(`document.querySelector('.tx-prompt') !== null`)).toBe(true);
+  // Back at the bottom, following: the cap holds again, even though it loaded earlier once.
+  await page.ev(`(() => { const l = document.querySelector('.tx-list'); l.scrollTop = l.scrollHeight; })()`);
+  let n = 9999;
+  for (let i = 0; i < 24 && n > 1500; i++) (n = await page.ev(`document.querySelectorAll('.tx-items > *').length`)), n > 1500 && (await sleep(250));
+  expect(n).toBeLessThanOrEqual(1500);
+  page.close();
+}, 60_000);
+
+test.skipIf(!has)("a job that isn't running is still watched: lines written after it was set going again show up", async () => {
+  const { job, file, ch } = await startJob(false);
+  for (let i = 0; i < 100 && (await state()).jobs.find((j: any) => j.id === job.id)?.status === "running"; i++) await sleep(200);
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1500);
+  expect(await page.ev(`document.querySelector('.tx-items').textContent.includes('resumed work')`)).toBe(false);
+  appendFileSync(file, text("resumed work"));
+  let seen = false;
+  for (let i = 0; i < 40 && !seen; i++) (seen = await page.ev(`document.querySelector('.tx-items').textContent.includes('resumed work')`)), seen || (await sleep(250));
+  expect(seen).toBe(true);
   page.close();
 }, 60_000);

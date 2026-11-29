@@ -150,7 +150,6 @@
         lastKind = kind;
         const h = list.scrollHeight;
         items.prepend(frag);
-        chunk.loaded = true; // the user asked for it: trim() leaves the transcript alone from here
         chunks.unshift(chunk);
         list.scrollTop += list.scrollHeight - h; // what you were reading stays where it was
       } else {
@@ -205,7 +204,7 @@
       offset = page.offset;
       attachSubs();
       settle();
-      if (fresh && wasStuck && !chunks.some((c) => c.loaded)) trim(); // never under a reader, nor what they loaded
+      if (fresh && wasStuck) trim(); // never under a reader who has scrolled up
       earlier.hidden = !(chunks.length && chunks[0].from > 0);
       if (!fresh) return;
       if (wasStuck) toBottom();
@@ -243,16 +242,17 @@
     }
 
     // One request at a time; the next waits for the last one's answer. A page holds at most 1 MB, so it goes on at once
-    // while there is more in the file; once the job is over and it has all of it, it stops. Also while the page is hidden.
+    // while there is more in the file, and stops while the page is hidden.
     async function poll() {
       clearTimeout(timer);
       if (dead || busy || finished) return;
       await once();
-      if (dead || finished || status === "gone" || (status !== "running" && !behind)) return;
-      if (document.visibilityState === "visible") timer = setTimeout(poll, behind && !errors ? 0 : errors >= 3 ? SLOW_MS : POLL_MS);
+      if (dead || finished || status === "gone") return;
+      // A job that isn't running can be set going again (Allow, Continue), so once caught up it is still looked at, slowly.
+      if (document.visibilityState === "visible") timer = setTimeout(poll, behind && !errors ? 0 : errors >= 3 || status !== "running" ? SLOW_MS : POLL_MS);
     }
     let finished = false;
-    const visible = () => document.visibilityState === "visible" && (status === "running" || behind) && poll();
+    const visible = () => document.visibilityState === "visible" && poll();
     document.addEventListener("visibilitychange", visible);
 
     earlier.onclick = async () => {

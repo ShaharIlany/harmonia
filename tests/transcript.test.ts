@@ -211,8 +211,8 @@ test("a file over 1 MB is read on, page after page, until the offset reaches the
   expect(texts(got).map((t) => t.split(" ")[1])).toEqual(Array.from({ length: 300 }, (_, i) => String(i)));
 });
 
-test("Load earlier steps over a line longer than a page, with a note, and then goes on", async () => {
-  const f = fresh(user("start") + says("before the long one") + says("x".repeat(3 << 20)) + says("after one") + says("after two"));
+test("Load earlier steps over a line longer than MAX_LINE, with a note, and then goes on", async () => {
+  const f = fresh(user("start") + says("before the long one") + says("x".repeat(9 << 20)) + says("after one") + says("after two"));
   const tail = await readTranscript(f);
   expect(texts(tail.entries)).toEqual(["after one", "after two"]); // the long line isn't in the tail
   expect(tail.start).toBeGreaterThan(0);
@@ -224,4 +224,18 @@ test("Load earlier steps over a line longer than a page, with a note, and then g
   const rest = await readTranscript(f, undefined, skip.start);
   expect(texts(rest.entries)).toEqual(["start", "before the long one"]);
   expect(rest.start).toBe(0);
+});
+
+test("Load earlier shows a 3 MB tool result, the way live reading does, so its call isn't left without a result", async () => {
+  const call = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_big", name: "Bash", input: { command: "cat big" } }] } }) + "\n";
+  const res = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_big", content: "z".repeat(3 << 20) }] } }) + "\n";
+  const f = fresh(call + res + says("a") + says("b"));
+  const tail = await readTranscript(f);
+  expect(texts(tail.entries)).toEqual(["a", "b"]); // the 3 MB line is before the tail
+  const page = await readTranscript(f, undefined, tail.start);
+  expect(page.entries.map((e) => e.k)).toEqual(["result"]);
+  expect(page.entries[0]).toMatchObject({ k: "result", id: "toolu_big" });
+  expect((page.entries[0] as any).more).toBeGreaterThan(0);
+  const first = await readTranscript(f, undefined, page.start);
+  expect(first.entries.map((e) => e.k)).toEqual(["tool"]);
 });
