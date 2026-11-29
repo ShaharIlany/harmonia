@@ -107,7 +107,8 @@ test.skipIf(!has)("Load earlier at 1500+ entries keeps what it loaded while the 
   const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
   let shown = 0;
   for (let i = 0; i < 40 && !shown; i++) (shown = await page.ev(`document.querySelectorAll('.tx-items > *').length`)), shown || (await sleep(250));
-  expect(shown).toBeGreaterThan(1500);
+  expect(shown).toBeGreaterThan(1000); // a 2 MB page is cut to the cap, by entries
+  expect(shown).toBeLessThanOrEqual(1500);
   expect(await page.ev(`!document.querySelector('.tx-earlier').hidden`)).toBe(true);
   await page.ev(`document.querySelector('.tx-list').scrollTop = 0`); // the button is at the top: that's where a reader is
   await sleep(200);
@@ -155,7 +156,8 @@ test.skipIf(!has)("Load earlier keeps the page small: it drops the newest chunks
   const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
   let first = 0;
   for (let i = 0; i < 40 && !first; i++) (first = await nodes(page)), first || (await sleep(250));
-  expect(first).toBeGreaterThan(1500); // one page of 2 MB is more than the cap by itself
+  expect(first).toBeGreaterThan(1000); // one page of 2 MB is cut to the cap, by entries, not thrown away
+  expect(first).toBeLessThanOrEqual(1500);
   let most = 0;
   for (let k = 0; k < 4; k++) {
     await page.ev(`document.querySelector('.tx-list').scrollTop = 0`);
@@ -164,7 +166,8 @@ test.skipIf(!has)("Load earlier keeps the page small: it drops the newest chunks
     await sleep(500);
     most = Math.max(most, await nodes(page));
   }
-  expect(most).toBeLessThanOrEqual(first * 2 + 50); // two pages at most, not five
+  expect(most).toBeLessThanOrEqual(1500 + 300); // the cap, give or take a piece: not 3x
+  expect(most).toBeGreaterThan(first);
   expect(await page.ev(`!document.querySelector('.tx-latest').hidden`)).toBe(true);
   await page.ev(`document.querySelector('.tx-latest').click()`);
   await sleep(800);
@@ -172,6 +175,41 @@ test.skipIf(!has)("Load earlier keeps the page small: it drops the newest chunks
   expect(await page.ev(`document.querySelector('.tx-latest').hidden`)).toBe(true);
   page.close();
 }, 60_000);
+
+test.skipIf(!has)("Back to the latest wins over answers still in flight, and stays in sight; the status is still watched while cut", async () => {
+  const { job, file, ch } = await doneJob();
+  writeFileSync(file, Array.from({ length: 12_000 }, (_, i) => text(`row ${i} ${"y".repeat(700)}`)).join(""));
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  let first = 0;
+  for (let i = 0; i < 40 && !first; i++) (first = await nodes(page)), first || (await sleep(250));
+  const head = () => page.ev(`document.querySelector('.tx-items').firstElementChild.textContent`);
+  const top = await head();
+  const cutOff = async (wait = 600) => {
+    await page.ev(`document.querySelector('.tx-list').scrollTop = 0`);
+    await sleep(150);
+    await page.ev(`document.querySelector('.tx-earlier').click()`);
+    await sleep(wait);
+    expect(await page.ev(`!document.querySelector('.tx-latest').hidden`)).toBe(true);
+  };
+  await cutOff();
+  expect(await page.ev(`getComputedStyle(document.querySelector('.tx-latest')).position`)).toBe("sticky");
+  // Answers come late: a request from before the click must not draw anything.
+  await page.ev(`window.__q = []; const f = window.fetch; window.fetch = (u, o) => { window.__q.push(String(u)); return f(u, o).then((r) => new Promise((ok) => setTimeout(() => ok(r), 1500))); }; document.dispatchEvent(new Event("visibilitychange"))`);
+  await sleep(200);
+  expect(await page.ev(`window.__q.some((u) => /after=\\d+/.test(u))`)).toBe(true); // cut: it still asks, for the status
+  await page.ev(`document.querySelector('.tx-latest').click()`); // a poll is in flight
+  await sleep(3500);
+  expect(await nodes(page)).toBe(first);
+  expect(await head()).toBe(top);
+  // Load earlier, and Back to the latest while it loads.
+  await cutOff(2200); // the answers are slow now
+  await page.ev(`document.querySelector('.tx-earlier').click(); document.querySelector('.tx-latest').click();`);
+  await sleep(3500);
+  expect(await nodes(page)).toBe(first);
+  expect(await head()).toBe(top);
+  expect(await page.ev(`document.querySelector('.tx-items').lastElementChild.textContent.includes('row 11999')`)).toBe(true);
+  page.close();
+}, 90_000);
 
 test.skipIf(!has)("a session file replaced by a shorter one clears the list instead of repeating it", async () => {
   const { job, file, ch } = await doneJob();

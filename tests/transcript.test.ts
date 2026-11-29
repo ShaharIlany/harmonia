@@ -255,3 +255,25 @@ test("a UTF-8 byte order mark doesn't hide the first line", async () => {
   const p = await readTranscript(fresh("\uFEFF" + user("first") + says("second")));
   expect(texts(p.entries)).toEqual(["first", "second"]);
 });
+
+test("each entry says the byte its line begins at, so a page can be cut between lines", async () => {
+  const a = user("héllo ☃");
+  const f = fresh(a + says("two") + says("three"));
+  const p = await readTranscript(f);
+  const ats = p.entries.map((e) => e.at);
+  expect(ats).toEqual([0, Buffer.byteLength(a), Buffer.byteLength(a) + Buffer.byteLength(says("two"))]);
+  const rest = await readTranscript(f, undefined, ats[2]); // "Load earlier" from the third line's byte meets the second's end
+  expect(texts(rest.entries)).toEqual(["héllo ☃", "two"]);
+});
+
+test("a last line that is whole JSON shows even with no newline after it; a half one waits", async () => {
+  const f = fresh(user("one") + says("two").trimEnd());
+  const p = await readTranscript(f);
+  expect(texts(p.entries)).toEqual(["one", "two"]);
+  expect(p.offset).toBe(readFileSync(f).length);
+  appendFileSync(f, "\n");
+  expect((await readTranscript(f, p.offset)).entries).toEqual([]);
+  const g = fresh(user("one") + says("half").slice(0, 30));
+  const q = await readTranscript(g);
+  expect(texts(q.entries)).toEqual(["one"]);
+});

@@ -777,6 +777,7 @@ a.btn { text-decoration: none; }
 .tx-divider::before, .tx-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .tx-new { position: sticky; bottom: 8px; align-self: center; box-shadow: var(--shadow-md); }
 .tx-latest, .tx-earlier { align-self: center; flex: none; }
+.tx-latest { position: sticky; bottom: 8px; box-shadow: var(--shadow-md); }
 .tx-nested { flex: none; max-height: 360px; margin: 0 8px 8px; padding: 6px; border-radius: 6px; background: var(--background); border: 1px solid var(--border); }
 .tx-page { display: flex; flex-direction: column; height: 100%; max-width: 900px; margin: 0 auto; }
 

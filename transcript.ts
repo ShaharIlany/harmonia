@@ -6,13 +6,14 @@ import { setting } from "./env";
 import { CLI_PROJECTS, STUB_PROJECTS, projectSlug } from "./projects";
 import { describeTool } from "./runner";
 
-export type Entry =
+export type Entry = (
   | { k: "prompt"; text: string; ts?: string } // a user turn: the brief, a resume prompt, Harmonia's events
   | { k: "text"; text: string; ts?: string } // what the assistant said
   | { k: "tool"; id: string; name: string; summary: string; input: string; ts?: string } // input: JSON, clipped
   | { k: "result"; id: string; text: string; isError: boolean; more: number } // more: characters cut off
   | { k: "compact" } // the conversation was compacted here
-  | { k: "note"; text: string }; // something Harmonia says about the file itself
+  | { k: "note"; text: string } // something Harmonia says about the file itself
+) & { at?: number }; // at: the byte its line begins at, so the page can be cut between lines and "Load earlier" still meets it
 
 export type Page = {
   entries: Entry[];
@@ -153,21 +154,42 @@ const bytes = async (file: string, from: number, to: number) => Buffer.from(awai
 async function readLines(file: string, from: number, size: number, max: number) {
   let want = max;
   let buf: Buffer;
+  let whole = false; // the last line had no newline, and one was added here
   for (;;) {
     buf = await bytes(file, from, Math.min(size, from + want));
+    // A last line with no newline yet is still being written, unless it is whole JSON already: then it is the end of a file
+    // that was written without one, and waiting would hide it for good.
+    if (from + buf.length >= size && buf.length && buf[buf.length - 1] !== 10) {
+      const rest = buf.subarray(buf.lastIndexOf(10) + 1);
+      try {
+        JSON.parse(rest.toString("utf8").replace(/^\ufeff/, ""));
+        buf = Buffer.concat([buf, Buffer.from("\n")]);
+        whole = true;
+      } catch {}
+    }
     const nl = buf.lastIndexOf(10);
-    if (nl >= 0) return { lines: buf.subarray(0, nl).toString("utf8").split("\n"), next: from + nl + 1, skipped: 0 };
-    if (from + buf.length >= size) return { lines: [], next: from, skipped: 0 }; // still being written
+    if (nl >= 0) {
+      const lines = buf.subarray(0, nl);
+      const at: number[] = [];
+      for (let i = 0; i <= lines.length; ) {
+        at.push(from + i);
+        const j = lines.indexOf(10, i);
+        if (j < 0) break;
+        i = j + 1;
+      }
+      return { lines: lines.toString("utf8").split("\n"), at, next: whole ? from + nl : from + nl + 1, skipped: 0 };
+    }
+    if (from + buf.length >= size) return { lines: [], at: [], next: from, skipped: 0 }; // still being written
     if (want >= MAX_LINE) break;
     want = Math.min(MAX_LINE, want * 4);
   }
   for (let at = from + buf.length; at < size; ) {
     const chunk = await bytes(file, at, Math.min(size, at + WINDOW));
     const i = chunk.indexOf(10);
-    if (i >= 0) return { lines: [], next: at + i + 1, skipped: at + i + 1 - from };
+    if (i >= 0) return { lines: [], at: [], next: at + i + 1, skipped: at + i + 1 - from };
     at += chunk.length;
   }
-  return { lines: [], next: from, skipped: 0 };
+  return { lines: [], at: [], next: from, skipped: 0 };
 }
 
 /** The first line start at or after `at` (below `limit`): the byte after the next newline, looking from at - 1. */
@@ -194,12 +216,12 @@ async function lineBefore(file: string, to: number): Promise<number> {
   return 0;
 }
 
-function parse(lines: string[], skipped: number, sub: boolean): Entry[] {
+function parse(lines: string[], at: number[], skipped: number, sub: boolean): Entry[] {
   const out: Entry[] = [];
-  for (const l of lines) {
+  for (const [i, l] of lines.entries()) {
     if (!l) continue;
     try {
-      out.push(...entriesOf(JSON.parse(l.charCodeAt(0) === 0xfeff ? l.slice(1) : l), sub)); // a BOM would hide the first line
+      out.push(...entriesOf(JSON.parse(l.charCodeAt(0) === 0xfeff ? l.slice(1) : l), sub).map((e) => ({ ...e, at: at[i] }))); // a BOM would hide the first line
     } catch {} // a bad line is skipped
   }
   if (skipped) out.push({ k: "note", text: `A line of ${mb(skipped)} was too long to show and was skipped.` });
@@ -221,19 +243,19 @@ export async function readTranscript(file: string, after?: number, before?: numb
       // Live reading shows a line up to MAX_LINE, so this does too; only a longer one is skipped, with a note.
       if (to - from <= MAX_LINE) {
         const r = await readLines(file, from, to, to - from);
-        return { entries: parse(r.lines, r.skipped, sub), offset: to, start: from, size };
+        return { entries: parse(r.lines, r.at, r.skipped, sub), offset: to, start: from, size };
       }
-      return { entries: parse([], to - from, sub), offset: to, start: from, size };
+      return { entries: parse([], [], to - from, sub), offset: to, start: from, size };
     }
     const r = await readLines(file, start, to, to - start);
-    return { entries: parse(r.lines, r.skipped, sub), offset: to, start, size };
+    return { entries: parse(r.lines, r.at, r.skipped, sub), offset: to, start, size };
   }
   if (after !== undefined && after <= size) {
     const r = await readLines(file, after, size, WINDOW);
-    return { entries: parse(r.lines, r.skipped, sub), offset: r.next, start: after, size };
+    return { entries: parse(r.lines, r.at, r.skipped, sub), offset: r.next, start: after, size };
   }
   const start = await lineStart(file, Math.max(0, size - TAIL), size);
   const r = await readLines(file, start, size, size - start);
-  const entries = parse(r.lines, r.skipped, sub);
+  const entries = parse(r.lines, r.at, r.skipped, sub);
   return { entries, offset: r.next, start, size, ...(after !== undefined && { reset: true as const }) };
 }

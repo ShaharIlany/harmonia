@@ -15,6 +15,7 @@
   const POLL_MS = 1500;
   const SLOW_MS = 5000; // after a few failed requests
   const MAX_NODES = 1500; // entries kept in the page; the oldest go, and "Load earlier" brings them back
+  const CHUNK = 250; // entries in a piece of a page: the cap trims whole pieces, so a 2 MB page doesn't go as one
   const NEAR = 40; // px from the bottom that still counts as following the job
 
   /**
@@ -30,9 +31,11 @@
     const lost = el(`<p class="tx-empty tx-lost" hidden>Lost the connection, retrying…</p>`);
     const pill = el(`<button type="button" class="btn secondary sm tx-new" hidden>${ic("down", "sm")}New activity</button>`);
     const latest = el(`<button type="button" class="btn secondary sm tx-latest" hidden>Back to the latest</button>`);
-    list.append(earlier, latest, empty, items, lost, pill);
+    list.append(earlier, empty, items, lost, latest, pill);
 
     let offset = 0;
+    let size = 0; // the file's size at the last page
+    let gen = 0; // counts restarts: an answer to a request from before one is dropped
     let loaded = false; // the first page came
     let status = "running";
     let agent = o.agent;
@@ -137,29 +140,43 @@
       }
     }
 
-    function add(entries, from, front) {
-      const chunk = { from, nodes: [], ids: [], tools: [], prompts: 0 };
-      const kind = lastKind;
-      const frag = document.createDocumentFragment();
+    /** A page cut into pieces of about CHUNK entries, between lines: each begins at a byte "Load earlier" can meet. */
+    function pieces(entries, from) {
+      const out = [];
+      let cur;
       for (const e of entries) {
-        const n = node(e, chunk);
-        if (!n) continue;
-        if (e.k === "tool") chunk.tools.push({ id: e.id, box: n });
-        chunk.nodes.push(n);
-        frag.append(n);
-        lastKind = e.k;
+        if (!cur || (cur.entries.length >= CHUNK && e.at !== undefined && e.at !== cur.last)) out.push((cur = { from: out.length ? e.at : from, entries: [] }));
+        cur.entries.push(e);
+        if (e.at !== undefined) cur.last = e.at;
       }
+      return out.length ? out : [{ from, entries: [] }];
+    }
+
+    function add(entries, from, front) {
+      const kind = lastKind;
+      const made = pieces(entries, from).map((p) => {
+        const chunk = { from: p.from, nodes: [], ids: [], tools: [], prompts: 0 };
+        const frag = document.createDocumentFragment();
+        for (const e of p.entries) {
+          const n = node(e, chunk);
+          if (!n) continue;
+          if (e.k === "tool") chunk.tools.push({ id: e.id, box: n });
+          chunk.nodes.push(n);
+          frag.append(n);
+          lastKind = e.k;
+        }
+        return { chunk, frag };
+      });
       if (front) {
         lastKind = kind;
         const h = list.scrollHeight;
-        items.prepend(frag);
-        chunks.unshift(chunk);
+        items.prepend(...made.map((m) => m.frag));
+        chunks.unshift(...made.map((m) => m.chunk));
         list.scrollTop += list.scrollHeight - h; // what you were reading stays where it was
       } else {
-        items.append(frag);
-        chunks.push(chunk);
+        items.append(...made.map((m) => m.frag));
+        chunks.push(...made.map((m) => m.chunk));
       }
-      return chunk;
     }
 
     /** Takes a chunk's lines off the page, and what was waiting on them. */
@@ -174,7 +191,7 @@
     const count = () => chunks.reduce((s, c) => s + c.nodes.length, 0);
 
     // The cap: following the end drops the oldest chunks; after Load earlier it drops the newest instead (the reader is
-    // up there), keeping the two nearest to where they are. A page can itself hold more than the cap.
+    // up there), keeping the two nearest to where they are.
     function trim() {
       let n = count();
       while (n > MAX_NODES && chunks.length > 1) {
@@ -190,13 +207,16 @@
         n -= c.nodes.length;
         drop(c);
         cut = true;
+        behind = false;
       }
       latest.hidden = !cut;
     }
 
     /** Starts the list over, from the end of the file. */
     function restart() {
+      gen++;
       chunks.splice(0).forEach(drop);
+      earlier.hidden = true;
       items.replaceChildren();
       pending.clear();
       orphans.clear();
@@ -226,6 +246,7 @@
       status = page.status;
       if (page.job && page.job.agent) agent = page.job.agent;
       subs = page.subs || {};
+      size = page.size;
       if (cut) return; // the newest lines aren't on the page: "Back to the latest" starts over
       if (page.missing) {
         empty.hidden = false;
@@ -266,15 +287,18 @@
 
     /** One request, drawn. */
     async function once() {
+      const g = gen;
       busy = true;
       try {
-        const page = await get(loaded ? `after=${offset}` : "");
+        // Cut off from the end, only the status is wanted: from the end of the file there is nothing to read.
+        const page = await get(cut ? `after=${size}` : loaded ? `after=${offset}` : "");
         if (dead) return;
+        if (g !== gen) return true; // from before a restart: its page would land as the first
         if (errors) lost.hidden = true;
         errors = 0;
         show(page);
       } catch (err) {
-        if (dead) return;
+        if (dead || g !== gen) return;
         if (err.code === 404) {
           empty.hidden = false;
           empty.textContent = "This job isn't kept any more.";
@@ -291,25 +315,29 @@
     // while there is more in the file, and stops while the page is hidden.
     async function poll() {
       clearTimeout(timer);
-      if (dead || busy || finished || cut) return;
-      await once();
+      if (dead || busy || finished) return;
+      const stale = await once();
       if (dead || finished || status === "gone") return;
       // A job that isn't running can be set going again (Allow, Continue), so once caught up it is still looked at, slowly.
-      if (document.visibilityState === "visible") timer = setTimeout(poll, behind && !errors ? 0 : errors >= 3 || status !== "running" ? SLOW_MS : POLL_MS);
+      if (document.visibilityState === "visible") timer = setTimeout(poll, stale || (behind && !errors) ? 0 : errors >= 3 || status !== "running" ? SLOW_MS : POLL_MS);
     }
     let finished = false;
     const visible = () => document.visibilityState === "visible" && poll();
     document.addEventListener("visibilitychange", visible);
 
     earlier.onclick = async () => {
+      const g = gen;
       earlier.disabled = true;
       try {
         const page = await get(`before=${chunks[0].from}`);
+        if (dead || g !== gen) return; // "Back to the latest" came first: this belongs above a tail that's gone
         add(page.entries, page.start, true);
         trimEnd();
         earlier.hidden = !(chunks[0].from > 0);
-      } catch {}
-      earlier.disabled = false;
+      } catch {
+      } finally {
+        earlier.disabled = false;
+      }
     };
     pill.hidden = true;
     latest.onclick = () => {
