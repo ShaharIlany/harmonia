@@ -100,7 +100,9 @@ cp agents/*.md "$APP/Contents/Resources/starter-agents/"
 # A stable identity (macapp/signing-identity.sh), so macOS keeps the app's permissions across builds.
 SIGN="$(macapp/signing-identity.sh)"
 echo "› sign ($([ "$SIGN" = - ] && echo ad hoc || echo "$SIGN"))"
-codesign --force --deep --sign "$SIGN" "$APP" >/dev/null
+# perl's alarm is the timeout: a keychain prompt must not hang the build; fall back to ad hoc.
+sign() { perl -e 'alarm 120; exec @ARGV or exit 127' codesign --force --deep --sign "$SIGN" "$1" >/dev/null </dev/null || { echo "  ! signing with \"$SIGN\" failed: ad hoc" >&2; SIGN=-; codesign --force --deep --sign - "$1" >/dev/null; }; }
+sign "$APP"
 echo "Built $(pwd)/$APP"
 
 if [ -n "$LEGACY" ]; then
@@ -108,7 +110,7 @@ if [ -n "$LEGACY" ]; then
   rm -rf "$OLD"
   cp -cR "$APP" "$OLD" 2>/dev/null || ditto "$APP" "$OLD"
   cp "$OLD/Contents/MacOS/Harmonia" "$OLD/Contents/MacOS/Team Chat"
-  codesign --force --deep --sign "$SIGN" "$OLD" >/dev/null
+  sign "$OLD"
   echo "Built $(pwd)/$OLD (the same app, for Team Chat's updater)"
 fi
 

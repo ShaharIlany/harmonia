@@ -5,10 +5,15 @@
 # hash, which is new on every build, so every update looked like a new app and asked for its permissions again.
 # With this certificate the requirement is the bundle id plus this certificate, which never changes.
 # Prints "-" (ad hoc) when the certificate can't be made, with the reason on stderr.
+# On CI it prints "-" without touching a keychain: a runner's keychain can wait for a click that nobody will give, which
+# hung the v2.1.41 release build for 45 minutes. Installed apps sign the downloaded build themselves (updates.ts).
 set -u
+if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then echo "-"; exit 0; fi
 NAME="Harmonia Local Signing"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
-have() { security find-certificate -c "$NAME" "$KEYCHAIN" >/dev/null 2>&1; }
+# macOS has no timeout(1): perl's alarm ends a command that waits for a keychain prompt.
+limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+have() { limit 20 security find-certificate -c "$NAME" "$KEYCHAIN" >/dev/null 2>&1; }
 
 if ! have; then
   DIR="$(mktemp -d)"
@@ -20,7 +25,7 @@ if ! have; then
   if openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -config "$DIR/req.cnf" \
        -keyout "$DIR/k.pem" -out "$DIR/c.pem" >/dev/null 2>&1 \
      && openssl pkcs12 -export -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -inkey "$DIR/k.pem" -in "$DIR/c.pem" -out "$DIR/c.p12" -passout "pass:$PASS" >/dev/null 2>&1 \
-     && security import "$DIR/c.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign >/dev/null 2>&1; then
+     && limit 30 security import "$DIR/c.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign >/dev/null 2>&1; then
     echo "› made the signing certificate \"$NAME\" in the login keychain" >&2
   else
     echo "  ! couldn't make the signing certificate \"$NAME\": signing ad hoc, so permissions are asked again after each update" >&2
