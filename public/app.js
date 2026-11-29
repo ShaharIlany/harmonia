@@ -590,11 +590,18 @@
 
   function refreshJobCards(chId, jobId) {
     if (chId !== S.current || S.view !== "channel") return;
+    // A running job's card is drawn again every few seconds. The thread stays where it was: at the end if you were there
+    // (the card can come back a different height), else at the same place.
+    const thread = $("messages");
+    const atEnd = stuck || nearBottom();
+    const top = thread.scrollTop;
     document.querySelectorAll(`.job[data-job="${jobId}"]`).forEach((el) => {
       const open = el.querySelector("details[open]");
       el.outerHTML = jobCard(currentChannel(), jobId);
       if (open) document.querySelector(`.job[data-job="${jobId}"] details`)?.setAttribute("open", "");
     });
+    if (atEnd) toBottom();
+    else thread.scrollTop = top;
   }
 
   function dayDivider(m, prev) {

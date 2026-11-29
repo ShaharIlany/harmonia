@@ -66,7 +66,7 @@ async function open(url: string) {
     return r.result?.result?.value;
   };
   await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 700, deviceScaleFactor: 1, mobile: false });
-  return { ev, close: () => ws.close() };
+  return { ev, send, close: () => ws.close() };
 }
 
 const post = (ch: string, text: string) => fetch(`${base}/api/channels/${ch}/messages`, { method: "POST", headers: headers(), body: JSON.stringify({ text }) });
@@ -113,3 +113,34 @@ test.skipIf(!has)("the thread stays at the end when the typing bar opens and clo
   expect([...up]).toEqual([100]);
   page.close();
 }, 90_000);
+
+test.skipIf(!has)("a running job's card is redrawn without the thread moving", async () => {
+  const page = await open(`${base}/`);
+  for (let i = 0; i < 40 && !(await page.ev(`window.TeamApp?.S.current`)); i++) await sleep(250);
+  const ch = (await page.ev(`TeamApp.S.current`)) as string;
+  for (let i = 0, ok = 0; i < 60 && ok < 8; i++) {
+    if ((await page.ev(`TeamApp.S.view`)) === "channel") ok++;
+    else (ok = 0, await page.ev(`TeamApp.openChannel(${JSON.stringify(ch)})`));
+    await sleep(250);
+  }
+  const m = `document.getElementById('messages')`;
+  for (let i = 0; i < 6; i++) await post(ch, `Elliot, filler ${i} ${"words ".repeat(60)}`);
+  await post(ch, "Elliot, start a job please");
+  for (let i = 0; i < 240 && !(await page.ev(`!!document.querySelector('.job[data-job]') && ${m}.scrollHeight > ${m}.clientHeight + 300`)); i++) await sleep(250);
+  for (let i = 0; i < 240 && (await page.ev(`!document.querySelector('.job.job-ok, .job.job-done')`)); i++) await sleep(250); // the stub job ends
+  await sleep(1500);
+  // Make it a long run on screen: the card is redrawn every 5 s with a new activity line, as a real job's is, with the pointer resting on it.
+  await page.ev(`(() => { let n = 0; setInterval(() => { const j = TeamApp.S.channels.find((c) => c.id === TeamApp.S.current).jobs.at(-1); Object.assign(j, { status: "running", endedAt: undefined, report: "", activity: "Bash: " + "x".repeat(10 + (n++ % 30)) }); }, 100); })()`);
+  await page.ev(`${m}.scrollTop = ${m}.scrollHeight`);
+  await sleep(300);
+  const at: any = await page.ev(`(() => { const r = document.querySelector('.job').getBoundingClientRect(); return { x: r.x + 100, y: r.y + 20 }; })()`);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y }); // as in the recording, the pointer rests on the card
+  const seen = new Set<number>();
+  for (let t = 0; t < 14_000; t += 50) {
+    seen.add(Math.round(await page.ev(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(${m}.scrollHeight - ${m}.scrollTop - ${m}.clientHeight))))`)));
+    await sleep(50);
+  }
+  expect(await page.ev(`!!document.querySelector('.job .job-act')`)).toBe(true);
+  expect(Math.max(...seen)).toBeLessThan(2);
+  page.close();
+}, 120_000);
