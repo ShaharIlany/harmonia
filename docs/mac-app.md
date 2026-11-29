@@ -44,7 +44,7 @@ tools (`harmonia-server --job-tools`).
 - **Updates over the air:** every 30 minutes the app asks GitHub for the
   repo's latest release (`updates.ts`; the repo is in `build.json`, written by
   `build.sh`). When it's newer than the running version, the app downloads the
-  zip in the background, checks its SHA-256, unpacks it and signs it ad hoc. It swaps the new build in when no
+  zip in the background, checks its SHA-256, unpacks it and signs it with the "Harmonia Local Signing" certificate (ad hoc if the Mac has none; `macapp/build.sh --install` makes it), so macOS keeps the app's permissions across updates. It swaps the new build in when no
   teammate or job is working and you haven't sent anything for 10 minutes: the
   server moves the running build to `previous/` in the data folder, puts the
   new one in its place and exits, and the app reopens itself on the new build.
