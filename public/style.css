@@ -768,7 +768,7 @@ a.btn { text-decoration: none; }
 .tx-prompt .sum { color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; min-width: 0; }
 .tx-tool .pending { margin-inline-start: auto; color: var(--muted-foreground); flex: none; }
 .tx-tool > summary .badge { flex: none; }
-.tx-in, .tx-out { margin: 0 8px 8px; padding: 8px; border-radius: 6px; background: var(--muted); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.tx-in, .tx-out { unicode-bidi: plaintext; margin: 0 8px 8px; padding: 8px; border-radius: 6px; background: var(--muted); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
 .tx-out.err { --t: var(--destructive); background: color-mix(in oklch, var(--destructive) 10%, var(--muted)); }
 .tx-more { margin: -4px 8px 8px; font-size: 12px; color: var(--muted-foreground); }
 .tx-prompt { background: color-mix(in oklch, var(--muted) 45%, transparent); }
@@ -776,7 +776,7 @@ a.btn { text-decoration: none; }
 .tx-divider { display: flex; align-items: center; gap: 12px; margin: 10px 0; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .tx-divider::before, .tx-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .tx-new { position: sticky; bottom: 8px; align-self: center; box-shadow: var(--shadow-md); }
-.tx-earlier { align-self: center; flex: none; }
+.tx-latest, .tx-earlier { align-self: center; flex: none; }
 .tx-nested { flex: none; max-height: 360px; margin: 0 8px 8px; padding: 6px; border-radius: 6px; background: var(--background); border: 1px solid var(--border); }
 .tx-page { display: flex; flex-direction: column; height: 100%; max-width: 900px; margin: 0 auto; }
 

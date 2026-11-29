@@ -20,6 +20,8 @@ export type Page = {
   start: number; // where this page begins; above 0 means there is earlier text (?before=)
   size: number;
   missing?: true;
+  unreadable?: true; // the file is there but couldn't be read
+  reset?: true; // the file is shorter than the offset asked for: this is it again from the end, so start the list over
   subs?: Record<string, string>; // tool call id → the id of the subagent it started (?sub=)
 };
 
@@ -197,7 +199,7 @@ function parse(lines: string[], skipped: number, sub: boolean): Entry[] {
   for (const l of lines) {
     if (!l) continue;
     try {
-      out.push(...entriesOf(JSON.parse(l), sub));
+      out.push(...entriesOf(JSON.parse(l.charCodeAt(0) === 0xfeff ? l.slice(1) : l), sub)); // a BOM would hide the first line
     } catch {} // a bad line is skipped
   }
   if (skipped) out.push({ k: "note", text: `A line of ${mb(skipped)} was too long to show and was skipped.` });
@@ -233,6 +235,5 @@ export async function readTranscript(file: string, after?: number, before?: numb
   const start = await lineStart(file, Math.max(0, size - TAIL), size);
   const r = await readLines(file, start, size, size - start);
   const entries = parse(r.lines, r.skipped, sub);
-  if (after !== undefined) entries.unshift({ k: "note", text: "The session file changed under the page, so this is it again from the end." });
-  return { entries, offset: r.next, start, size };
+  return { entries, offset: r.next, start, size, ...(after !== undefined && { reset: true as const }) };
 }

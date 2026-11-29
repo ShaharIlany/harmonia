@@ -116,10 +116,10 @@ test("a giant line still being written is left alone until its newline comes", a
   expect(p.offset).toBe(start);
 });
 
-test("an offset past the end (the file was replaced) starts over from the end with a note", async () => {
+test("an offset past the end (the file was replaced) starts over from the end, marked as a reset", async () => {
   const f = fresh(user("new"));
   const p = await readTranscript(f, 99_999);
-  expect(p.entries[0]).toMatchObject({ k: "note" });
+  expect(p.reset).toBe(true);
   expect(texts(p.entries)).toEqual(["new"]);
 });
 
@@ -238,4 +238,20 @@ test("Load earlier shows a 3 MB tool result, the way live reading does, so its c
   expect((page.entries[0] as any).more).toBeGreaterThan(0);
   const first = await readTranscript(f, undefined, page.start);
   expect(first.entries.map((e) => e.k)).toEqual(["tool"]);
+});
+
+test("a file shorter than the offset asked for is answered with its end and a reset, not a note in the middle of the list", async () => {
+  const f = fresh(user("one") + says("two") + says("three"));
+  const first = await readTranscript(f);
+  writeFileSync(f, user("new") + says("file")); // replaced by a shorter one
+  const p = await readTranscript(f, first.offset);
+  expect(p.reset).toBe(true);
+  expect(texts(p.entries)).toEqual(["new", "file"]);
+  expect(p.entries.some((e) => e.k === "note")).toBe(false);
+  expect((await readTranscript(f, p.offset)).reset).toBeUndefined();
+});
+
+test("a UTF-8 byte order mark doesn't hide the first line", async () => {
+  const p = await readTranscript(fresh("\uFEFF" + user("first") + says("second")));
+  expect(texts(p.entries)).toEqual(["first", "second"]);
 });

@@ -138,3 +138,63 @@ test.skipIf(!has)("a job that isn't running is still watched: lines written afte
   expect(seen).toBe(true);
   page.close();
 }, 60_000);
+
+/** A finished stub job; its session file is then the test's to rewrite. */
+async function doneJob() {
+  const j = await startJob(false);
+  const status = async () => (await state()).jobs.find((x: any) => x.id === j.job.id)?.status;
+  for (let i = 0; i < 100 && (await status()) === "running"; i++) await sleep(200);
+  expect(await status()).toBe("done");
+  return j;
+}
+const nodes = (page: { ev: (s: string) => Promise<any> }) => page.ev(`document.querySelectorAll('.tx-items > *').length`);
+
+test.skipIf(!has)("Load earlier keeps the page small: it drops the newest chunks, and Back to the latest starts over", async () => {
+  const { job, file, ch } = await doneJob();
+  writeFileSync(file, Array.from({ length: 12_000 }, (_, i) => text(`row ${i} ${"y".repeat(700)}`)).join("")); // 8.7 MB: five pages
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  let first = 0;
+  for (let i = 0; i < 40 && !first; i++) (first = await nodes(page)), first || (await sleep(250));
+  expect(first).toBeGreaterThan(1500); // one page of 2 MB is more than the cap by itself
+  let most = 0;
+  for (let k = 0; k < 4; k++) {
+    await page.ev(`document.querySelector('.tx-list').scrollTop = 0`);
+    await sleep(150);
+    await page.ev(`document.querySelector('.tx-earlier').click()`);
+    await sleep(500);
+    most = Math.max(most, await nodes(page));
+  }
+  expect(most).toBeLessThanOrEqual(first * 2 + 50); // two pages at most, not five
+  expect(await page.ev(`!document.querySelector('.tx-latest').hidden`)).toBe(true);
+  await page.ev(`document.querySelector('.tx-latest').click()`);
+  await sleep(800);
+  expect(await nodes(page)).toBe(first);
+  expect(await page.ev(`document.querySelector('.tx-latest').hidden`)).toBe(true);
+  page.close();
+}, 60_000);
+
+test.skipIf(!has)("a session file replaced by a shorter one clears the list instead of repeating it", async () => {
+  const { job, file, ch } = await doneJob();
+  writeFileSync(file, text("alpha ".repeat(400)) + text("alpha two"));
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1200);
+  expect(await page.ev(`document.querySelector('.tx-items').textContent.includes('alpha two')`)).toBe(true);
+  writeFileSync(file, text("beta"));
+  let ok = false;
+  for (let i = 0; i < 40 && !ok; i++) (ok = await page.ev(`(() => { const t = document.querySelector('.tx-items').textContent; return t.includes('beta') && !t.includes('alpha'); })()`)), ok || (await sleep(250));
+  expect(ok).toBe(true);
+  page.close();
+}, 30_000);
+
+test.skipIf(!has)("an empty subagent file opens to a line saying so; output blocks take their direction per line", async () => {
+  const { job, file, ch } = await doneJob();
+  writeFileSync(join(file.slice(0, -".jsonl".length), "subagents", "agent-a1b2c3d4e5.jsonl"), "");
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1200);
+  expect(await page.ev(`(() => { const d = document.querySelector('.tx-tool[data-sub]'); d.open = true; return !!d; })()`)).toBe(true);
+  let said = "";
+  for (let i = 0; i < 20 && !said; i++) (said = await page.ev(`document.querySelector('.tx-nested .tx-empty:not([hidden])')?.textContent ?? ''`)), said || (await sleep(250));
+  expect(said).toBe("No steps recorded.");
+  expect(await page.ev(`(() => { const o = document.querySelector('.tx-out'); return o && getComputedStyle(o).unicodeBidi; })()`)).toBe("plaintext");
+  page.close();
+}, 30_000);

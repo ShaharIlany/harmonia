@@ -10,7 +10,7 @@
   };
   const dir = (s) => (/[֐-ࣿיִ-﷿ﹰ-﻿]/.test(s) ? "rtl" : "auto");
   const md = (text) => `<div class="md text" dir="${dir(text)}">${window.renderMarkdown(text, { people: {} })}</div>`;
-  const STATUS = { running: ["Running", "run"], done: ["Done", "ok"], failed: ["Failed", "bad"], stopped: ["Stopped", "off"], blocked: ["Needs permission", "warn"] };
+  const STATUS = { running: ["Running", "run"], done: ["Done", "ok"], failed: ["Failed", "bad"], stopped: ["Stopped", "off"], blocked: ["Needs permission", "warn"], gone: ["Not kept", "off"] };
 
   const POLL_MS = 1500;
   const SLOW_MS = 5000; // after a few failed requests
@@ -29,7 +29,8 @@
     const empty = el(`<p class="tx-empty" hidden></p>`);
     const lost = el(`<p class="tx-empty tx-lost" hidden>Lost the connection, retrying…</p>`);
     const pill = el(`<button type="button" class="btn secondary sm tx-new" hidden>${ic("down", "sm")}New activity</button>`);
-    list.append(earlier, empty, items, lost, pill);
+    const latest = el(`<button type="button" class="btn secondary sm tx-latest" hidden>Back to the latest</button>`);
+    list.append(earlier, latest, empty, items, lost, pill);
 
     let offset = 0;
     let loaded = false; // the first page came
@@ -39,6 +40,8 @@
     let busy = false; // a request is out
     let errors = 0;
     let timer;
+    let cut = false; // the newest chunks were dropped to keep the page small after Load earlier: it stopped following
+    let info; // the last page's job
     let behind = false; // the last page ended before the end of the file: more to read now, whatever the status
     let stuck = true; // following the end
     let lastKind = "";
@@ -63,14 +66,14 @@
 
     // ----- Drawing -----
     function result(box, e) {
-      const pre = el(`<pre class="tx-out${e.isError ? " err" : ""}" dir="auto">${esc(e.text || "(empty)")}</pre>`);
+      const pre = el(`<pre class="tx-out${e.isError ? " err" : ""}">${esc(e.text || "(empty)")}</pre>`);
       box.append(pre);
       if (e.more) box.append(el(`<div class="tx-more">+${e.more.toLocaleString("en-US").replace(/,/g, " ")} more characters</div>`));
     }
 
     function toolNode(e, chunk) {
       const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">${esc(e.name)}</span><span class="sum">${esc(e.summary)}</span><span class="pending" title="No result yet">⋯</span></summary></details>`);
-      if (e.input && e.input !== "{}") box.append(el(`<pre class="tx-in" dir="auto">${esc(e.input)}</pre>`));
+      if (e.input && e.input !== "{}") box.append(el(`<pre class="tx-in">${esc(e.input)}</pre>`));
       const mate = orphans.get(e.id);
       const pend = box.querySelector(".pending");
       if (mate) {
@@ -159,18 +162,50 @@
       return chunk;
     }
 
+    /** Takes a chunk's lines off the page, and what was waiting on them. */
+    function drop(c) {
+      c.nodes.forEach((x) => x.remove());
+      c.ids.forEach((id) => {
+        pending.delete(id);
+        nested.get(id)?.destroy();
+        nested.delete(id);
+      });
+    }
+    const count = () => chunks.reduce((s, c) => s + c.nodes.length, 0);
+
+    // The cap: following the end drops the oldest chunks; after Load earlier it drops the newest instead (the reader is
+    // up there), keeping the two nearest to where they are. A page can itself hold more than the cap.
     function trim() {
-      let n = chunks.reduce((s, c) => s + c.nodes.length, 0);
+      let n = count();
       while (n > MAX_NODES && chunks.length > 1) {
         const c = chunks.shift();
         n -= c.nodes.length;
-        c.nodes.forEach((x) => x.remove());
-        c.ids.forEach((id) => {
-          pending.delete(id);
-          nested.get(id)?.destroy();
-          nested.delete(id);
-        });
+        drop(c);
       }
+    }
+    function trimEnd() {
+      let n = count();
+      while (n > MAX_NODES && chunks.length > 2) {
+        const c = chunks.pop();
+        n -= c.nodes.length;
+        drop(c);
+        cut = true;
+      }
+      latest.hidden = !cut;
+    }
+
+    /** Starts the list over, from the end of the file. */
+    function restart() {
+      chunks.splice(0).forEach(drop);
+      items.replaceChildren();
+      pending.clear();
+      orphans.clear();
+      loaded = false;
+      offset = 0;
+      lastKind = "";
+      behind = false;
+      cut = false;
+      latest.hidden = true;
     }
 
     const settle = () => {
@@ -187,21 +222,31 @@
       const wasStuck = stuck;
       const fresh = page.entries.length > 0;
       if (page.job && o.onInfo) o.onInfo(page);
+      if (page.job) info = page;
       status = page.status;
       if (page.job && page.job.agent) agent = page.job.agent;
       subs = page.subs || {};
+      if (cut) return; // the newest lines aren't on the page: "Back to the latest" starts over
       if (page.missing) {
         empty.hidden = false;
-        empty.textContent = status === "running" ? "No transcript yet. It appears with the job's first message." : "Claude Code didn't keep this session.";
+        empty.textContent = page.unreadable
+          ? "Couldn't read the session file."
+          : o.nested
+            ? "No steps recorded."
+            : status === "running"
+              ? "No transcript yet. It appears with the job's first message."
+              : "Claude Code didn't keep this session.";
         return;
       }
-      empty.hidden = true;
+      if (page.reset && loaded) restart(); // the file is shorter than what was read: it was replaced
       if (!loaded) {
         loaded = true;
         add(page.entries, page.start, false);
       } else if (fresh) add(page.entries, page.start, false);
       behind = page.offset > offset && page.offset < page.size;
       offset = page.offset;
+      empty.hidden = chunks.some((c) => c.nodes.length > 0);
+      if (!empty.hidden) empty.textContent = o.nested ? "No steps recorded." : "Nothing in it yet.";
       attachSubs();
       settle();
       if (fresh && wasStuck) trim(); // never under a reader who has scrolled up
@@ -235,6 +280,7 @@
           empty.textContent = "This job isn't kept any more.";
           status = "gone";
           behind = false;
+          if (info && o.onInfo) o.onInfo({ ...info, status: "gone" });
         } else if (++errors >= 3) lost.hidden = false;
       } finally {
         busy = false;
@@ -245,7 +291,7 @@
     // while there is more in the file, and stops while the page is hidden.
     async function poll() {
       clearTimeout(timer);
-      if (dead || busy || finished) return;
+      if (dead || busy || finished || cut) return;
       await once();
       if (dead || finished || status === "gone") return;
       // A job that isn't running can be set going again (Allow, Continue), so once caught up it is still looked at, slowly.
@@ -260,11 +306,17 @@
       try {
         const page = await get(`before=${chunks[0].from}`);
         add(page.entries, page.start, true);
+        trimEnd();
         earlier.hidden = !(chunks[0].from > 0);
       } catch {}
       earlier.disabled = false;
     };
     pill.hidden = true;
+    latest.onclick = () => {
+      restart();
+      toBottom();
+      poll();
+    };
 
     poll();
     return {

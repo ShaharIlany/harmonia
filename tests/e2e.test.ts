@@ -1,6 +1,6 @@
 // End to end: the real server in stub mode (no `claude` is started), a message to Elliot, and his reply.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -134,9 +134,33 @@ test("a stub job's transcript is served by its channel and job, and only to this
   expect((await fetch(url("", "..%2Fdata"))).status).toBe(404);
   for (const q of ["?after=-1", "?after=abc", "?after=1.5", "?before=x", "?after=" + "9".repeat(30)]) expect((await fetch(url(q))).status).toBe(400);
 
-  // No session file (kept somewhere else, or never written): said so, not an error.
+  // A file that is there but can't be read: a page that says so, not a 500 with an HTML error.
   const root = join(tmp, "data", "stub-claude-projects");
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    const slug = readdirSync(root)[0];
+    const file = join(root, slug, `${job.sessionId}.jsonl`);
+    chmodSync(file, 0o000);
+    try {
+      const res = await fetch(url());
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ unreadable: true, missing: true, entries: [], status: "done" });
+    } finally {
+      chmodSync(file, 0o644);
+    }
+  }
+
+  // No session file (kept somewhere else, or never written): said so, not an error.
   rmSync(root, { recursive: true, force: true });
   const gone: any = await (await fetch(url())).json();
   expect(gone).toMatchObject({ missing: true, entries: [], status: "done" });
+});
+
+test("a request with no Host header is a 400, not a crash page", async () => {
+  const u = new URL(base);
+  const reply = await new Promise<string>((resolve) => {
+    let got = "";
+    Bun.connect({ hostname: u.hostname, port: Number(u.port), socket: { open: (s) => void s.write("GET /api/state HTTP/1.0\r\n\r\n"), data: (_s, d) => void (got += d.toString()), close: () => resolve(got), error: () => resolve(got) } });
+  });
+  expect(reply.startsWith("HTTP/1.1 400") || reply.startsWith("HTTP/1.0 400") || reply.startsWith("HTTP/1.1 403")).toBe(true);
+  expect((await fetch(`${base}/api/state`)).status).toBe(200); // and the server is still there
 });

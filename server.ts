@@ -252,7 +252,12 @@ Bun.serve({
     message: () => {},
   },
   async fetch(req, server) {
-    const url = new URL(req.url);
+    let url: URL;
+    try {
+      url = new URL(req.url);
+    } catch {
+      return new Response("Bad request", { status: 400 }); // no Host header: nothing to answer
+    }
     const p = url.pathname;
 
     if (p === "/ws") {
@@ -490,7 +495,9 @@ Bun.serve({
         const info = { status: job.status, job: { id: job.id, title: job.title, agent: who && { name: who.name, color: who.color } } };
         const main = sessionFile(tch.cwd, job.sessionId);
         const file = main && (sub === null ? main : subagentFile(main, sub));
-        const page = file ? { ...(await readTranscript(file, after, before, sub !== null)), subs: subagents(main!) } : { entries: [], offset: 0, start: 0, size: 0, missing: true };
+        const none = { entries: [], offset: 0, start: 0, size: 0, missing: true as const };
+        // A file that goes away or can't be read between the lookup and the read is a page too, not a 500.
+        const page = file ? await readTranscript(file, after, before, sub !== null).then((r) => ({ ...r, subs: subagents(main!) }), () => ({ ...none, unreadable: true as const })) : none;
         return Response.json({ ...page, ...info }, { headers: { "cache-control": "no-store" } });
       }
 
