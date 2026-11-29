@@ -51,6 +51,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Only this page may drive the team: the agents can edit files and run commands.
 const ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
+// A page on another site can point its own name at 127.0.0.1 (DNS rebinding) and then read any GET without an Origin
+// check. Its requests still carry its own name in Host, so reading needs Host to be this server's.
+const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 
 const sockets = new Set<ServerWebSocket<unknown>>();
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
@@ -284,6 +287,7 @@ Bun.serve({
     }
 
     if (p.startsWith("/api/")) {
+      if (req.method === "GET" && !HOSTS.has(req.headers.get("host") ?? "")) return json({ error: "forbidden" }, 403);
       if (req.method !== "GET") {
         if (!ORIGINS.has(req.headers.get("origin") ?? "") || !req.headers.get("content-type")?.includes("application/json"))
           return json({ error: "forbidden" }, 403);

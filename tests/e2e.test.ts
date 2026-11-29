@@ -82,3 +82,14 @@ test("Elliot answers a message in the first channel, and the server stays up", a
   expect(reply).toBeTruthy();
   expect(server!.exitCode).toBeNull(); // still running
 }, 30_000);
+
+test("a GET to /api/* with another site's Host is refused, and POST and the page itself are unaffected", async () => {
+  const port = new URL(base).port;
+  for (const path of ["/api/state", "/api/settings", "/api/usage/summary"]) {
+    expect((await fetch(`${base}${path}`, { headers: { Host: `attacker.example:${port}` } })).status).toBe(403);
+    expect((await fetch(`${base}${path}`, { headers: { Host: "attacker.example" } })).status).toBe(403);
+    expect((await fetch(`${base}${path}`, { headers: { Host: `localhost:${port}` } })).status).toBe(200);
+    expect((await fetch(`${base}${path}`)).status).toBe(200);
+  }
+  expect((await fetch(`${base}/`, { headers: { Host: "attacker.example" } })).status).toBe(200); // the page holds nothing private
+});
