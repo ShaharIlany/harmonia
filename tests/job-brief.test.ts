@@ -74,3 +74,17 @@ test("a job runs on the teammate's default model unless it picks one, and a cont
   const picked = start({ continue_job: "j90", model: "opus" });
   expect([picked.size, picked.model]).toEqual([undefined, "opus"]);
 });
+
+test("check_jobs and read_job show a running job's latest progress update", () => {
+  const job = ch.jobs[0];
+  job.status = "running";
+  addMessage(ch.id, { author: "elliot", kind: "status", text: "⏳ **j1** · Fix login · 5 min\nETA ~10 min: first.", meta: { jobId: "j1" } });
+  addMessage(ch.id, { author: "elliot", kind: "status", text: "⏳ **j1** · Fix login · 10 min\nStill blocked:\nthe API returns 500.", meta: { jobId: "j1" } });
+  const checked = call("check_jobs", {});
+  expect(checked).toContain("latest progress");
+  expect(checked).toContain("Still blocked: the API returns 500.");
+  expect(checked).not.toContain("ETA ~10 min: first");
+  expect(call("read_job", { job_id: "j1" })).toContain("Latest progress");
+  job.status = "done";
+  expect(call("check_jobs", {})).not.toContain("latest progress");
+});
