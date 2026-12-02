@@ -2033,6 +2033,7 @@
     ws.onopen = async () => {
       if (retry) {
         S.msgs = {};
+        S.slack = null; // the server may have restarted with a lower rev (a clock that stepped back), so take its view whatever it is
         await boot();
       }
       retry = 0;
