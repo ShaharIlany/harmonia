@@ -121,6 +121,9 @@ export function parseDecision(text: string): { to: string[]; react: Reaction[]; 
   return { to, react, why: clip(String(j.why ?? "").replace(/\s+/g, " ").trim(), 80) };
 }
 
+/** A message of yours that is only a file (a pasted screenshot): nothing for Mozart to read, so it can't tell who it's for. */
+export const onlyFiles = (m: Message) => m.author === "user" && !m.text.trim() && !!m.meta?.files?.length;
+
 /** The rules, for when Mozart can't answer. */
 export function fallback(all: Message[], msg: Message, waitingOn?: string): { to: string[]; why: string } {
   if (msg.author !== "user") return { to: [], why: "a teammate's message" };
@@ -162,6 +165,8 @@ export async function decide(o: {
 
   let i = all.indexOf(msg);
   if (i < 0) return rules("message gone");
+  // Only a file, and no name: it goes on with the conversation, like a short reply. Haiku saw an empty message and picked nobody.
+  if (onlyFiles(msg) && !addressed?.length) return rules("file only");
   // A teammate's reply can be several bubbles in a row: they're one message.
   const parts = [msg];
   while (msg.author !== "user" && all[i + 1]?.author === msg.author && (all[i + 1].kind ?? "text") === "text") parts.push(all[++i]);
