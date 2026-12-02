@@ -8,7 +8,7 @@ import { type Voice } from "./voice";
 import { addTools, agentFile, memoryDir, readAgent } from "./agents";
 import { resolveTools, suggestTools } from "./tool-catalog";
 import { ROSTER, TRIAGE, USER_NAME, addressedAtStart, handoffs, mentions, nameOf, teammate } from "./roster";
-import { decide } from "./mozart";
+import { askedYou, decide } from "./mozart";
 import { mightAskSeveral, parseSplit, splitPrompt, splitSystem, type AskQuestion } from "./ask-split";
 import { recordResult } from "./usage";
 import { chatToolsFor, JOB_MODELS, quickAnswer, runAgent, SMALL_JOB, type Run, type RunResult } from "./runner";
@@ -316,7 +316,14 @@ export class Team {
       if (ch.status !== "archived" && teammate(ch.dm)) this.wake(ch, ch.dm, msg);
       return msg;
     }
-    this.coordinate(ch, msg, waitingOn, named.length ? named : atStart ? [atStart] : undefined);
+    let addressed = named.length ? named : atStart ? [atStart] : undefined;
+    // "Yes, @Sherlock review meanwhile": the tag doesn't take the answer away from the teammate you're answering (its
+    // open question, or the message you replied to). They answer too, in the same one Mozart call.
+    if (named.length && addressed) {
+      const also = [askedYou(messages.get(ch.id) ?? [], msg, waitingOn), target && teammate(target.author) ? target.author : undefined];
+      addressed = [...addressed, ...also.filter((id, i): id is string => !!id && !addressed!.includes(id) && also.indexOf(id) === i)];
+    }
+    this.coordinate(ch, msg, waitingOn, addressed);
     return msg;
   }
 
@@ -345,7 +352,7 @@ export class Team {
       }));
       for (const r of d.react) this.react(ch, msg.id, r.by, r.emoji);
       const heard = new Set([...d.to, ...d.react.map((r) => r.by)]);
-      if (msg.author === "user" && !msg.meta?.replyTo && waitingOn && heard.size === 1 && heard.has(waitingOn)) this.closeLatestAsk(ch, waitingOn, msg);
+      if (msg.author === "user" && !msg.meta?.replyTo && waitingOn && heard.has(waitingOn) && (heard.size === 1 || addressed?.includes(waitingOn))) this.closeLatestAsk(ch, waitingOn, msg);
       // A message for a teammate by name that it answers, and a teammate's message nobody needs to answer, keep no note:
       // that's the usual case.
       if (d.react.length || (!addressed && (msg.author === "user" || d.to.length))) {

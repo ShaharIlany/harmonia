@@ -137,11 +137,17 @@ export function filesRoute(all: Message[], msg: Message): { to: string[]; why: s
 }
 
 /** The rules, for when Mozart can't answer. */
+/** The teammate whose question to you is still open before `msg`: the one waited on, else the last to @mention you. */
+export function askedYou(all: Message[], msg: Message, waitingOn?: string): string | undefined {
+  const recent = all.slice(0, all.indexOf(msg)).filter(said).slice(-CONVERSATION);
+  return (waitingOn && teammate(waitingOn) && waitingOn) || recent.findLast((m) => teammate(m.author) && new RegExp(`@${USER_NAME}\\b`, "i").test(m.text))?.author;
+}
+
 export function fallback(all: Message[], msg: Message, waitingOn?: string): { to: string[]; why: string } {
   if (msg.author !== "user") return { to: [], why: "a teammate's message" };
   const before = all.slice(0, all.indexOf(msg)).filter(said);
   const recent = before.slice(-CONVERSATION);
-  const asked = (waitingOn && teammate(waitingOn) && waitingOn) || recent.findLast((m) => teammate(m.author) && new RegExp(`@${USER_NAME}\\b`, "i").test(m.text))?.author;
+  const asked = askedYou(all, msg, waitingOn);
   if (asked) return { to: [asked], why: `answering ${nameOf(asked)}'s question` };
   const last = recent.findLast((m) => teammate(m.author))?.author;
   if (last) return { to: [last], why: `continuing with ${nameOf(last)}` };

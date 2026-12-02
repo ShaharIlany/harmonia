@@ -79,3 +79,71 @@ test("another teammate: the first turn keeps running and posts its reply", async
   expect(elliot.length).toBe(1);
   expect(elliot[0].text).toContain("first question");
 }, 30_000);
+
+// Your answer to one teammate that also tags another goes to both (Mozart isn't asked: the stub follows the named list).
+const send = (team: any, ch: any, text: string, replyTo?: string) => {
+  team.turnsLeft.set(ch.id, 8);
+  return team.userMessage(ch, text, replyTo);
+};
+const wokenFor = (team: any, ch: any, text: string, setup: (ch: any) => string | undefined) => {
+  const woken: string[] = [];
+  team.wake = (_c: any, id: string) => woken.push(id);
+  const replyTo = setup(ch);
+  send(team, ch, text, replyTo);
+  return Bun.sleep(100).then(() => woken);
+};
+
+test("answering Elliot's question and tagging Sherlock wakes both", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const ch = createChannel("tag-both", tmp);
+  const woken = await wokenFor(team, ch, "Yes, @Sherlock in meanwhile please review", (c) => {
+    team.post(c, { author: "elliot", text: "Everything is ready but something small is broken, I can fix it, do you want me to?" });
+    c.waitingOn = "elliot";
+    return undefined;
+  });
+  expect(woken.sort()).toEqual(["elliot", "sherlock"]);
+});
+
+test("a tag with nobody waiting wakes only the tagged teammate", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const ch = createChannel("tag-only", tmp);
+  const woken = await wokenFor(team, ch, "@Sherlock please review", (c) => {
+    team.post(c, { author: "elliot", text: "Done, the fix is in." });
+    return undefined;
+  });
+  expect(woken).toEqual(["sherlock"]);
+});
+
+test("the waiting teammate being the tagged one adds nobody", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const ch = createChannel("tag-waiting", tmp);
+  const woken = await wokenFor(team, ch, "@Elliot yes", (c) => {
+    team.post(c, { author: "elliot", text: "Shall I fix it?" });
+    c.waitingOn = "elliot";
+    return undefined;
+  });
+  expect(woken).toEqual(["elliot"]);
+});
+
+test("a reply to one teammate that tags another wakes both", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const ch = createChannel("reply-and-tag", tmp);
+  const woken = await wokenFor(team, ch, "go ahead, and @Murphy test it after", (c) => team.post(c, { author: "elliot", text: "I'll fix the typo." }).id);
+  expect(woken.sort()).toEqual(["elliot", "murphy"]);
+});
+
+test("an untagged teammate added by the rule is interrupted like a tagged one", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const t = team as any;
+  const ch = createChannel("tag-interrupt", tmp);
+  const ask = team.post(ch, { author: "elliot", text: "Fix it? @Alex" });
+  route(t, ch, "start with the review stub-slow", "elliot");
+  await until(() => t.busy.has("elliot"));
+  const turn = t.busy.get("elliot");
+  ch.waitingOn = "elliot";
+  send(t, ch, "Yes, @Sherlock review meanwhile", ask.id);
+  await until(() => turn.restart === true);
+  await until(() => !t.busy.has("elliot") && !t.busy.has("sherlock") && !t.queue.get("elliot")?.length);
+  expect(messages.get(ch.id)!.filter((m) => m.author === "sherlock" && m.kind !== "status").length).toBe(1);
+  expect(t.activity.get(`${ch.id}:elliot`)).toBeUndefined();
+}, 30_000);
