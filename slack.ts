@@ -133,7 +133,8 @@ export class SlackBridge {
   private asks: Record<string, Ask>; // ts of a ⚠️ question in your DM → the message it's about
   private sending: Promise<void> = Promise.resolve();
   private inbound: Promise<unknown> = Promise.resolve(); // Slack messages are taken in one at a time, in order
-  private rev = 0;
+  // Starts from the clock, not 0: an open page ignores a view older than the one it holds, so a restarted server must outrank the last one.
+  private rev = Date.now();
   private mateTokens = new Map<string, string>(); // teammate id → its own app's bot token
   private mateIn = new Set<string>(); // "teammate id:conversation": its bot is in that channel
   // A channel's status and ClickUp task, in its Slack channel's topic and bookmarks.

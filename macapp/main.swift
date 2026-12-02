@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   var server: Process?
   var titleObservation: NSKeyValueObservation?
   var quitting = false
+  var crashRestarts: [Date] = [] // when the server crashed, for the restart limit
   var relaunch = false // quit for an update: open the new build on the way out
 
   // MARK: Launch
@@ -30,18 +31,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     DispatchQueue.global().async {
       // A Harmonia server that's already up (from the repo) is reused rather than started twice.
       if !self.serverAnswers() { self.startServer() }
-      for _ in 0..<60 {
-        if self.serverAnswers() {
-          DispatchQueue.main.async { self.web.load(URLRequest(url: base)) }
-          return
+      if !self.loadWhenUp() {
+        DispatchQueue.main.async {
+          self.showMessage("The Harmonia server didn't start. Its log is in ~/Library/Logs/Harmonia/server.log.")
         }
-        if let s = self.server, !s.isRunning { break }
-        Thread.sleep(forTimeInterval: 0.5)
-      }
-      DispatchQueue.main.async {
-        self.showMessage("The Harmonia server didn't start. Its log is in ~/Library/Logs/Harmonia/server.log.")
       }
     }
+  }
+
+  /// Waits for the server to answer, then loads the page. False if it didn't come up, or its process ended first.
+  func loadWhenUp() -> Bool {
+    for _ in 0..<60 {
+      if serverAnswers() {
+        DispatchQueue.main.async { self.web.load(URLRequest(url: base)) }
+        return true
+      }
+      if let s = server, !s.isRunning { return false }
+      Thread.sleep(forTimeInterval: 0.5)
+    }
+    return false
   }
 
   /// The PATH of your login shell, so jobs find git, bun, az and the rest like they do in Terminal.
@@ -67,8 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     guard let exe = Bundle.main.url(forResource: "harmonia-server", withExtension: nil) else { return }
     try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
     let logURL = logDir.appendingPathComponent("server.log")
-    FileManager.default.createFile(atPath: logURL.path, contents: nil)
+    // A crash restart appends to the log, so the crash report stays. A fresh launch keeps the last run's log as
+    // server.log.1, so reopening the app after the server gave up doesn't wipe the crash report either.
+    if crashRestarts.isEmpty {
+      let old = logDir.appendingPathComponent("server.log.1")
+      try? FileManager.default.removeItem(at: old)
+      try? FileManager.default.moveItem(at: logURL, to: old)
+      FileManager.default.createFile(atPath: logURL.path, contents: nil)
+    }
     let log = try? FileHandle(forWritingTo: logURL)
+    _ = try? log?.seekToEnd()
 
     var env = ProcessInfo.processInfo.environment
     env["PATH"] = loginPath()
@@ -89,7 +105,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         return
       }
       guard proc.terminationReason != .exit || proc.terminationStatus != 0 else { return }
-      DispatchQueue.main.async { self?.serverStopped() }
+      DispatchQueue.main.async {
+        // A crash (a signal, like Bun's segfault) starts the server again, at most 3 times in 10 minutes.
+        if proc.terminationReason == .uncaughtSignal, let self, !self.quitting {
+          let now = Date()
+          self.crashRestarts = self.crashRestarts.filter { now.timeIntervalSince($0) < 600 } + [now]
+          if self.crashRestarts.count <= 3 {
+            // Off the main thread: startServer runs the login shell for its PATH, which can take seconds. The window
+            // may be showing "didn't start" from a crash during launch, so load the page again once it answers.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+              if self.quitting { return }
+              self.startServer()
+              _ = self.loadWhenUp()
+            }
+            return
+          }
+        }
+        self?.serverStopped()
+      }
     }
     do {
       try p.run()
@@ -211,12 +244,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
   func applicationWillTerminate(_ note: Notification) {
     if relaunch {
-      // LaunchServices starts the new build as an app of its own, so it outlives this one.
-      let open = Process()
-      open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-      open.arguments = ["-n", Bundle.main.bundlePath]
-      try? open.run()
-      open.waitUntilExit()
+      // Open the new build only once this process is gone. A second instance started while this one still runs gets a
+      // Dock icon of its own, next to the pinned one, and keeps it after this one quits. The waiter outlives the app;
+      // `open` makes LaunchServices start the new build as an app of its own. It gives up waiting after 20 seconds, so an
+      // old app that hangs on its way out doesn't keep the new build from opening.
+      let wait = Process()
+      wait.executableURL = URL(fileURLWithPath: "/bin/sh")
+      wait.arguments = ["-c", "n=0; while kill -0 \"$0\" 2>/dev/null && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; exec /usr/bin/open \"$1\"",
+                        String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
+      try? wait.run()
     }
     guard let s = server, s.isRunning else { return }
     s.terminate()
