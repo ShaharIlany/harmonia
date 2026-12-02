@@ -1,6 +1,6 @@
 // Unit tests for the pure functions. tests/setup.ts (the bunfig preload) points the data folder and home at temp
 // folders before these modules load.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { decide, fallback, onlyFiles, parseDecision } from "../mozart";
 import { markedPick, mightAskSeveral, parseSplit } from "../ask-split";
 import { addressedAtStart, handoffs, mentions } from "../roster";
@@ -141,6 +141,11 @@ describe("a message that is only a file", () => {
 describe("decide for a message that is only a file", () => {
   const file = { name: "Pasted image.png" } as any;
   const shot = (): Message => ({ ...msg("user", ""), id: "shot", meta: { files: [file] } });
+  const stubBefore = process.env.HARMONIA_STUB;
+  afterAll(() => {
+    if (stubBefore === undefined) delete process.env.HARMONIA_STUB;
+    else process.env.HARMONIA_STUB = stubBefore;
+  });
   const route = async (all: Message[]) => {
     process.env.HARMONIA_STUB = "1"; // the rules decide, no Haiku run
     const ch = { id: "c", name: "c" } as any;
