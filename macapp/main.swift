@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   var server: Process?
   var titleObservation: NSKeyValueObservation?
   var quitting = false
+  var crashRestarts: [Date] = [] // when the server crashed, for the restart limit
   var relaunch = false // quit for an update: open the new build on the way out
 
   // MARK: Launch
@@ -67,8 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     guard let exe = Bundle.main.url(forResource: "harmonia-server", withExtension: nil) else { return }
     try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
     let logURL = logDir.appendingPathComponent("server.log")
-    FileManager.default.createFile(atPath: logURL.path, contents: nil)
+    // Appended to after a crash restart, so the crash report stays in the log.
+    if !FileManager.default.fileExists(atPath: logURL.path) || crashRestarts.isEmpty { FileManager.default.createFile(atPath: logURL.path, contents: nil) }
     let log = try? FileHandle(forWritingTo: logURL)
+    _ = try? log?.seekToEnd()
 
     var env = ProcessInfo.processInfo.environment
     env["PATH"] = loginPath()
@@ -89,7 +92,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         return
       }
       guard proc.terminationReason != .exit || proc.terminationStatus != 0 else { return }
-      DispatchQueue.main.async { self?.serverStopped() }
+      DispatchQueue.main.async {
+        // A crash (a signal, like Bun's segfault) starts the server again, at most 3 times in 10 minutes.
+        if proc.terminationReason == .uncaughtSignal, let self, !self.quitting {
+          let now = Date()
+          self.crashRestarts = self.crashRestarts.filter { now.timeIntervalSince($0) < 600 } + [now]
+          if self.crashRestarts.count <= 3 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if !self.quitting { self.startServer() } }
+            return
+          }
+        }
+        self?.serverStopped()
+      }
     }
     do {
       try p.run()

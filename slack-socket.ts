@@ -61,15 +61,18 @@ export async function slackUpload(token: string, method: string, params: Record<
 
 async function request(token: string, method: string, params: Record<string, unknown> = {}, file?: { name: string; type: string; data: Uint8Array }): Promise<{ json: any; headers: Headers }> {
   const fields = Object.entries(params).flatMap(([k, v]) => (v === undefined || v === null ? [] : [[k, typeof v === "string" ? v : JSON.stringify(v)] as const]));
-  let body: URLSearchParams | FormData = new URLSearchParams(fields as [string, string][]);
-  if (file) {
-    body = new FormData();
-    for (const [k, v] of fields) body.set(k, v);
-    body.set("file", new Blob([file.data], { type: file.type }), file.name);
-  }
+  // A fresh body for each attempt, so a retry never sends an object an earlier fetch may still be releasing (Bun 1.3.11 crashed freeing a fetch body twice).
+  const makeBody = (): URLSearchParams | FormData => {
+    if (!file) return new URLSearchParams(fields as [string, string][]);
+    const form = new FormData();
+    for (const [k, v] of fields) form.set(k, v);
+    form.set("file", new Blob([file.data], { type: file.type }), file.name);
+    return form;
+  };
   for (let attempt = 0; ; attempt++) {
-    const r = await fetch(`${SLACK_API}/${method}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body, signal: AbortSignal.timeout(20_000) });
+    const r = await fetch(`${SLACK_API}/${method}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: makeBody(), signal: AbortSignal.timeout(20_000) });
     if (r.status === 429 && attempt < RATE_LIMIT_RETRIES) {
+      await r.body?.cancel().catch(() => {});
       await Bun.sleep(Math.min(Number(r.headers.get("retry-after")) || 1, 60) * 1000);
       continue;
     }
