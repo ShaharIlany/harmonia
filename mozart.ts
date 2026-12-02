@@ -14,7 +14,7 @@ import mozartRulesFile from "./mozart-rules.md" with { type: "file" };
 import { MOZART_DIR } from "./paths";
 import { withDays } from "./dates";
 import { setting } from "./env";
-import { ROSTER, TRIAGE, USER_NAME, nameOf, teammate } from "./roster";
+import { ROSTER, TRIAGE, USER_NAME, addressedAtStart, mentions, nameOf, teammate } from "./roster";
 import { runAgent } from "./runner";
 import { recordResult } from "./usage";
 import { saveChannels, type Channel, type Message, type MozartSession } from "./store";
@@ -121,6 +121,21 @@ export function parseDecision(text: string): { to: string[]; react: Reaction[]; 
   return { to, react, why: clip(String(j.why ?? "").replace(/\s+/g, " ").trim(), 80) };
 }
 
+/** A message of yours that is only a file (a pasted screenshot): nothing for Mozart to read, so it can't tell who it's for. */
+export const onlyFiles = (m: Message) => m.author === "user" && !m.text.trim() && !!m.meta?.files?.length;
+
+/**
+ * Who a message that is only a file is for, when the message right before it is yours: whoever that one went to (its
+ * stored route, or else the teammates it names). "@Leo look at this", then the screenshot, is for Leo.
+ */
+export function filesRoute(all: Message[], msg: Message): { to: string[]; why: string } | undefined {
+  const prev = all.slice(0, all.indexOf(msg)).findLast(said);
+  if (prev?.author !== "user") return;
+  const named = [...mentions(prev.text), addressedAtStart(prev.text), prev.meta?.replyTo?.author].filter((id): id is string => !!id && !!teammate(id));
+  const to = [...new Set(prev.meta?.routedTo?.length ? prev.meta.routedTo : named)];
+  return to.length ? { to, why: `file for ${to.map(nameOf).join(", ")}` } : undefined;
+}
+
 /** The rules, for when Mozart can't answer. */
 export function fallback(all: Message[], msg: Message, waitingOn?: string): { to: string[]; why: string } {
   if (msg.author !== "user") return { to: [], why: "a teammate's message" };
@@ -148,7 +163,8 @@ export async function decide(o: {
   addressed?: string[];
 }): Promise<Decision> {
   const { ch, all, msg, addressed } = o;
-  const ruled = () => (addressed?.length ? { to: addressed, why: `named ${addressed.map(nameOf).join(", ")}` } : fallback(all, msg, o.waitingOn));
+  const ruled = () =>
+    addressed?.length ? { to: addressed, why: `named ${addressed.map(nameOf).join(", ")}` } : (onlyFiles(msg) && filesRoute(all, msg)) || fallback(all, msg, o.waitingOn);
   const rules = (why: string): Decision => {
     const f = ruled();
     return { ...f, react: [], why: `${f.why} (${why})`, by: "rule" };
@@ -162,6 +178,8 @@ export async function decide(o: {
 
   let i = all.indexOf(msg);
   if (i < 0) return rules("message gone");
+  // Only a file, and no name: it goes on with the conversation, like a short reply. Haiku saw an empty message and picked nobody.
+  if (onlyFiles(msg) && !addressed?.length) return rules("file only");
   // A teammate's reply can be several bubbles in a row: they're one message.
   const parts = [msg];
   while (msg.author !== "user" && all[i + 1]?.author === msg.author && (all[i + 1].kind ?? "text") === "text") parts.push(all[++i]);

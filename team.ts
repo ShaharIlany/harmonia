@@ -114,8 +114,12 @@ for (const c of channels.values()) {
 type Turn = { channelId: string; agentId: string; tools: ChatTools };
 type ChatTools = { startJob(input: any): string; checkJobs(): string; readJob(jobId: string): string; stopJob(jobId: string): string; requestTool(input: any): string };
 
-/** A teammate's chat turn while it runs. `seen` and `events`: what it was given to read, to give again if it's cut off. */
-type Busy = { channelId: string; stop: () => void; activity?: string; seen?: number; events: string[]; answers?: string };
+/**
+ * A teammate's chat turn while it runs. `seen` and `events`: what it was given to read, to give again if it's cut off.
+ * `restart`: your new message sent it to the same teammate, so the turn is dropped and run again. `started`: the jobs it
+ * started meanwhile, which the new turn is told about.
+ */
+type Busy = { channelId: string; stop: () => void; activity?: string; seen?: number; events: string[]; answers?: string; restart?: boolean; started: string[] };
 
 /**
  * What was working when an update restarted the app (Team.closeForRestart), for the next build to pick up
@@ -312,7 +316,15 @@ export class Team {
       if (ch.status !== "archived" && teammate(ch.dm)) this.wake(ch, ch.dm, msg);
       return msg;
     }
-    this.coordinate(ch, msg, waitingOn, named.length ? named : atStart ? [atStart] : undefined);
+    let addressed = named.length ? named : atStart ? [atStart] : undefined;
+    // "Yes, @Sherlock review meanwhile": the tag doesn't take the answer away from the teammate you're answering (the one
+    // waited on, or the one whose message you replied to). They answer too, in the same one Mozart call. An old @mention
+    // of you doesn't count: you may have answered it since.
+    if (named.length && addressed) {
+      const also = [teammate(waitingOn ?? "") ? waitingOn : undefined, target && teammate(target.author) ? target.author : undefined];
+      addressed = [...addressed, ...also.filter((id, i): id is string => !!id && !addressed!.includes(id) && also.indexOf(id) === i)];
+    }
+    this.coordinate(ch, msg, waitingOn, addressed);
     return msg;
   }
 
@@ -341,16 +353,25 @@ export class Team {
       }));
       for (const r of d.react) this.react(ch, msg.id, r.by, r.emoji);
       const heard = new Set([...d.to, ...d.react.map((r) => r.by)]);
-      if (msg.author === "user" && !msg.meta?.replyTo && waitingOn && heard.size === 1 && heard.has(waitingOn)) this.closeLatestAsk(ch, waitingOn, msg);
+      if (msg.author === "user" && !msg.meta?.replyTo && waitingOn && heard.has(waitingOn) && (heard.size === 1 || addressed?.includes(waitingOn))) this.closeLatestAsk(ch, waitingOn, msg);
       // A message for a teammate by name that it answers, and a teammate's message nobody needs to answer, keep no note:
       // that's the usual case.
-      if (d.react.length || (!addressed && (msg.author === "user" || d.to.length))) {
+      // A message that names its teammates keeps only who it went to: a file sent right after it goes to them too (`filesRoute`).
+      if (addressed && msg.author === "user" && !d.react.length) {
+        msg.meta = { ...msg.meta, routedTo: d.to };
+        saveMessages(ch.id);
+        this.emit({ type: "update", channelId: ch.id, message: msg });
+      } else if (d.react.length || (!addressed && (msg.author === "user" || d.to.length))) {
         msg.meta = { ...msg.meta, routedTo: d.to, routeWhy: d.by === "mozart" ? `Mozart: ${d.why}` : d.why, routeBy: d.by };
         if (d.react.length) msg.meta.routeReact = d.react.map((r) => r.by);
         saveMessages(ch.id);
         this.emit({ type: "update", channelId: ch.id, message: msg });
       }
-      for (const id of d.to) this.wake(ch, id, msg);
+      for (const id of d.to) {
+        // Your new message for a teammate still answering you here: it drops that answer and reads both messages in one turn.
+        if (msg.author === "user") this.interrupt(ch, id);
+        this.wake(ch, id, msg);
+      }
     }).catch((e) => console.error(`Routing a message in ${ch.id} failed:`, e));
     this.coordinating.set(ch.id, next);
     next.finally(() => this.coordinating.get(ch.id) === next && this.coordinating.delete(ch.id));
@@ -574,6 +595,18 @@ export class Team {
     if (!this.tryStart(ch, agentId)) this.next(agentId);
   }
 
+  /**
+   * Drops the teammate's running chat turn in this channel, so the wake that follows reads everything again in a new one.
+   * Its words are never posted: the turn's end (in `start`) skips them. A reply already out isn't a running turn, so it
+   * stays. Jobs are left alone, and so is whatever the turn already did with tools (`start` tells the new turn).
+   */
+  private interrupt(ch: Channel, agentId: string) {
+    const b = this.busy.get(agentId);
+    if (!b || b.channelId !== ch.id || b.restart) return;
+    b.restart = true;
+    b.stop();
+  }
+
   /** The next channel waiting for this teammate, if any. */
   private next(agentId: string) {
     const q = this.queue.get(agentId) ?? [];
@@ -726,21 +759,28 @@ export class Team {
     // The job tools reach back through a token that's only good for this turn.
     const token = crypto.randomUUID();
     const tools = this.chatTools(ch, agentId);
+    const startJob = tools.startJob;
+    tools.startJob = (input) => {
+      const r = startJob(input);
+      if (/^Started job/i.test(r)) busy.started.push(r.split("\n")[0]);
+      return r;
+    };
     this.turns.set(token, { channelId: ch.id, agentId, tools });
     const t = teammate(agentId)!;
 
     let stopped = false;
     let said: string | undefined; // the turn's latest words, not yet followed by a tool call
     let holding: ReturnType<typeof setTimeout> | undefined; // the turn's one hold-on line, waiting to go out
-    const busy: Busy = { channelId: ch.id, stop: () => {}, activity: "thinking", seen, events, answers };
+    const busy: Busy = { channelId: ch.id, stop: () => {}, activity: "thinking", seen, events, answers, started: [] };
     this.busy.set(agentId, busy);
     this.setActivity(ch, agentId, "typing");
     this.emitSessions();
 
     // Stub mode: a message that asks for a job gets one, as a real chat session would.
-    const last = lines[lines.length - 1] ?? "";
-    if (STUB && /\bjob\b/i.test(last) && !last.includes("(event)")) tools.startJob({ title: "Stub job", brief: last });
-    if (STUB && /\bneed a tool\b/i.test(last) && !last.includes("(event)")) tools.requestTool({ tools: ["clickup_delete_task"], reason: "Stub: to delete the duplicate task." });
+    // The stub reads your newest message, not the notes (job reports, a dropped turn's job) that come after it.
+    const ask = lines.findLast((l) => !l.includes("(event)")) ?? "";
+    if (STUB && /\bjob\b/i.test(ask)) tools.startJob({ title: "Stub job", brief: ask });
+    if (STUB && /\bneed a tool\b/i.test(ask)) tools.requestTool({ tools: ["clickup_delete_task"], reason: "Stub: to delete the duplicate task." });
 
     const chatTools = chatToolsFor(readAgent(agentId).tools);
     const run = runAgent({
@@ -811,11 +851,18 @@ export class Team {
             inputTotal: session.inputTotal + (r.inputTotal ?? 0),
           });
         saveAgentSessions();
-        if (r.isError) {
+        if (r.isError || busy.restart) {
           // The turn never happened: what it should have read is still unread (Try again re-reads it).
           if (seen === undefined || lost) delete ch.lastSeen[agentId];
           else ch.lastSeen[agentId] = seen;
           if (events.length) this.events.set(key, [...events, ...(this.events.get(key) ?? [])]);
+          // Only a job needs a word: it's running and the same ask would start it twice. The turn's other tool calls are in its session.
+          if (busy.restart && busy.started.length)
+            this.queueEvent(
+              ch,
+              agentId,
+              `${USER_NAME} wrote again while you were answering here, so that reply never went out. Jobs you started in it are running (${busy.started.join("; ")}): don't start them again.`,
+            );
           saveChannels();
         }
         if (lost) {
