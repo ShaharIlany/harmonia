@@ -225,12 +225,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
   func applicationWillTerminate(_ note: Notification) {
     if relaunch {
-      // LaunchServices starts the new build as an app of its own, so it outlives this one.
-      let open = Process()
-      open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-      open.arguments = ["-n", Bundle.main.bundlePath]
-      try? open.run()
-      open.waitUntilExit()
+      // Open the new build only once this process is gone. A second instance started while this one still runs gets a
+      // Dock icon of its own, next to the pinned one, and keeps it after this one quits. The waiter outlives the app;
+      // `open` makes LaunchServices start the new build as an app of its own.
+      let wait = Process()
+      wait.executableURL = URL(fileURLWithPath: "/bin/sh")
+      wait.arguments = ["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$1\"",
+                        String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
+      try? wait.run()
     }
     guard let s = server, s.isRunning else { return }
     s.terminate()
