@@ -8,7 +8,7 @@ import { type Voice } from "./voice";
 import { addTools, agentFile, memoryDir, readAgent } from "./agents";
 import { resolveTools, suggestTools } from "./tool-catalog";
 import { ROSTER, TRIAGE, USER_NAME, addressedAtStart, handoffs, mentions, nameOf, teammate } from "./roster";
-import { askedYou, decide } from "./mozart";
+import { decide } from "./mozart";
 import { mightAskSeveral, parseSplit, splitPrompt, splitSystem, type AskQuestion } from "./ask-split";
 import { recordResult } from "./usage";
 import { chatToolsFor, JOB_MODELS, quickAnswer, runAgent, SMALL_JOB, type Run, type RunResult } from "./runner";
@@ -317,10 +317,11 @@ export class Team {
       return msg;
     }
     let addressed = named.length ? named : atStart ? [atStart] : undefined;
-    // "Yes, @Sherlock review meanwhile": the tag doesn't take the answer away from the teammate you're answering (its
-    // open question, or the message you replied to). They answer too, in the same one Mozart call.
+    // "Yes, @Sherlock review meanwhile": the tag doesn't take the answer away from the teammate you're answering (the one
+    // waited on, or the one whose message you replied to). They answer too, in the same one Mozart call. An old @mention
+    // of you doesn't count: you may have answered it since.
     if (named.length && addressed) {
-      const also = [askedYou(messages.get(ch.id) ?? [], msg, waitingOn), target && teammate(target.author) ? target.author : undefined];
+      const also = [teammate(waitingOn ?? "") ? waitingOn : undefined, target && teammate(target.author) ? target.author : undefined];
       addressed = [...addressed, ...also.filter((id, i): id is string => !!id && !addressed!.includes(id) && also.indexOf(id) === i)];
     }
     this.coordinate(ch, msg, waitingOn, addressed);
@@ -355,7 +356,12 @@ export class Team {
       if (msg.author === "user" && !msg.meta?.replyTo && waitingOn && heard.has(waitingOn) && (heard.size === 1 || addressed?.includes(waitingOn))) this.closeLatestAsk(ch, waitingOn, msg);
       // A message for a teammate by name that it answers, and a teammate's message nobody needs to answer, keep no note:
       // that's the usual case.
-      if (d.react.length || (!addressed && (msg.author === "user" || d.to.length))) {
+      // A message that names its teammates keeps only who it went to: a file sent right after it goes to them too (`filesRoute`).
+      if (addressed && msg.author === "user" && !d.react.length) {
+        msg.meta = { ...msg.meta, routedTo: d.to };
+        saveMessages(ch.id);
+        this.emit({ type: "update", channelId: ch.id, message: msg });
+      } else if (d.react.length || (!addressed && (msg.author === "user" || d.to.length))) {
         msg.meta = { ...msg.meta, routedTo: d.to, routeWhy: d.by === "mozart" ? `Mozart: ${d.why}` : d.why, routeBy: d.by };
         if (d.react.length) msg.meta.routeReact = d.react.map((r) => r.by);
         saveMessages(ch.id);

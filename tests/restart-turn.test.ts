@@ -147,3 +147,30 @@ test("an untagged teammate added by the rule is interrupted like a tagged one", 
   expect(messages.get(ch.id)!.filter((m) => m.author === "sherlock" && m.kind !== "status").length).toBe(1);
   expect(t.activity.get(`${ch.id}:elliot`)).toBeUndefined();
 }, 30_000);
+
+test("an old @mention of you doesn't make that teammate wait: a tag wakes only the tagged one", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const ch = createChannel("old-mention", tmp);
+  const woken = await wokenFor(team, ch, "@Sherlock please review", (c) => {
+    team.post(c, { author: "elliot", text: "PR is up. @Alex" });
+    team.post(c, { author: "user", text: "thanks" });
+    return undefined;
+  });
+  expect(woken).toEqual(["sherlock"]);
+});
+
+test("a message that tags someone keeps its route, so a file right after goes to the same teammates", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const t = team as any;
+  const ch = createChannel("tag-then-file", tmp);
+  const ask = team.post(ch, { author: "elliot", text: "Fix it? @Alex" });
+  ch.waitingOn = "elliot";
+  t.wake = () => {};
+  const m = send(t, ch, "Yes, @Sherlock review meanwhile");
+  await until(() => !!m.meta?.routedTo);
+  expect(m.meta!.routedTo!.slice().sort()).toEqual(["elliot", "sherlock"]);
+  const file = team.post(ch, { author: "user", text: "", meta: { files: [{ name: "a.png" } as any] } });
+  const { filesRoute } = await import("../mozart");
+  expect(filesRoute(messages.get(ch.id)!, file)?.to.sort()).toEqual(["elliot", "sherlock"]);
+  expect(ask.id).toBeTruthy();
+});
