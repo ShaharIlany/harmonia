@@ -934,18 +934,31 @@ export class Team {
   // ---------- Jobs (their own Claude Code sessions, in the channel's folder) ----------
 
   private chatTools(ch: Channel, agentId: string): ChatTools {
+    // The job's latest progress update (the card it posts every few minutes), without its title line. Chat turns skip these cards.
+    const latestUpdate = (j: Job) => {
+      const m = (messages.get(ch.id) ?? []).findLast((x) => x.kind === "status" && x.meta?.jobId === j.id && x.ts >= j.startedAt);
+      return m && { at: time(m.ts), text: m.text.split("\n").slice(1).join("\n").trim() };
+    };
     return {
       startJob: (input) => this.startJob(ch, agentId, input),
       checkJobs: () => {
         const list = ch.jobs.filter((j) => j.kind === "job").slice(-15);
         if (!list.length) return "No jobs in this channel yet.";
-        return list.map((j) => `${j.id} · ${nameOf(j.agentId)} · ${j.status}${j.activity ? ` (${j.activity})` : ""} · ${j.title}`).join("\n");
+        return list
+          .map((j) => {
+            const u = j.status === "running" ? latestUpdate(j) : undefined;
+            const flat = u?.text.replace(/\s+/g, " ");
+            return `${j.id} · ${nameOf(j.agentId)} · ${j.status}${j.activity ? ` (${j.activity})` : ""} · ${j.title}${flat ? `\n  latest progress (${u!.at}): ${flat.length > 300 ? flat.slice(0, 299) + "…" : flat}` : ""}`;
+          })
+          .join("\n");
       },
       readJob: (jobId) => {
         const j = ch.jobs.find((x) => x.id === jobId.trim() && x.kind === "job");
         if (!j) return `There's no job ${jobId} in this channel.`;
         const report = j.report ? clip(j.report, 20000) : j.status === "running" ? "(none yet, it's still running)" : "(none)";
-        return `Job ${j.id} · ${j.title}\nTeammate: ${nameOf(j.agentId)}\nStatus: ${j.status}${j.activity ? ` (${j.activity})` : ""}\n\nBrief:\n${j.brief}\n\nReport:\n${report}`;
+        const u = j.status === "running" ? latestUpdate(j) : undefined;
+        const progress = u ? `\n\nLatest progress (${u.at}):\n${u.text}` : "";
+        return `Job ${j.id} · ${j.title}\nTeammate: ${nameOf(j.agentId)}\nStatus: ${j.status}${j.activity ? ` (${j.activity})` : ""}${progress}\n\nBrief:\n${j.brief}\n\nReport:\n${report}`;
       },
       stopJob: (jobId) => this.stopJob(ch, jobId),
       requestTool: (input) => this.requestTool(ch, agentId, input),
