@@ -23,7 +23,7 @@ export type Message = {
     // A teammate's message that @mentions you: it waits on you while open (the "Waiting on you" panel). Closed by
     // your reply or reaction, your plain answer to the teammate that asked last, or Done in the panel. questions: the
     // separate questions Mozart found in it (ask-split.ts), once asked; [] when it asks one thing.
-    ask?: { open: boolean; closedAt?: number; questions?: AskQuestion[] };
+    ask?: { open: boolean; closedAt?: number; why?: string; tidied?: boolean; kept?: boolean; questions?: AskQuestion[] };
     toolRequest?: {
       agentId: string;
       tools: { name: string; grants: string[] }[]; // grants: the names that go in the agent's allowlist

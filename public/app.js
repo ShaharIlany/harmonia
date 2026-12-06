@@ -1078,8 +1078,9 @@
   const askSplitAsked = new Set(); // asks this window asked Mozart to split (ask-split.ts)
   let asksDrawn = ""; // what the panel shows, so it's only redrawn when that changes
   const isCard = (m) => m.kind === "permission" || m.kind === "tools";
+  // A tidy close of an ask you've started answering stays on the list while it goes back open: the card isn't redrawn, so your cursor stays.
   const isWaiting = (m) =>
-    !!(m.meta && (m.meta.ask?.open || m.meta.permission?.status === "pending" || m.meta.toolRequest?.status === "pending"));
+    !!(m.meta && (m.meta.ask?.open || (m.meta.ask?.tidied && holdsDraft(m)) || m.meta.permission?.status === "pending" || m.meta.toolRequest?.status === "pending"));
 
   /** The bubbles the same reply sent just before this one: often what the question is about. */
   function leadUp(list, i) {
@@ -1112,6 +1113,10 @@
   }
   // A split that arrives while you're typing in the single card (or it has your draft) waits until you leave it empty.
   const holdsSingle = (m) => !!(askDrafts[m.id] || "").trim() || document.activeElement?.dataset?.draft === m.id;
+  const holdsDraft = (m) => {
+    const own = (k) => k === m.id || k.startsWith(`${m.id}:`);
+    return Object.keys(askDrafts).some((k) => own(k) && askDrafts[k].trim()) || own(document.activeElement?.dataset?.draft || "\0");
+  };
   const splitOf = (m) => (m.meta?.ask?.questions?.length && !holdsSingle(m) ? m.meta.ask.questions : null);
   /** A question cut to its first words, for the reply: "CSS restyle or the full…?". No @, so quoting it wakes nobody. */
   const shortQuestion = (q) => {
@@ -1162,7 +1167,7 @@
     const panel = $("asks");
     if (panel.hidden) return;
     const cleared = list
-      .filter((m) => m.meta?.ask && !m.meta.ask.open && m.meta.ask.closedAt)
+      .filter((m) => m.meta?.ask && !m.meta.ask.open && m.meta.ask.closedAt && !isWaiting(m))
       .sort((a, b) => b.meta.ask.closedAt - a.meta.ask.closedAt)
       .slice(0, 10);
     const archived = ch.status === "archived";
@@ -1181,7 +1186,7 @@
     const opened = new Set([...panel.querySelectorAll("details[open]")].map((d) => d.dataset.key));
     panel.innerHTML = `<div class="p-head"><b>Waiting on you <span class="muted">· ${esc(ch.dm ? `the DM with ${chLabel(ch)}` : `#${ch.name}`)}</span></b><button class="btn ghost icon sm ask-x" data-ask-close aria-label="Close" title="Close">${ic("x", "sm")}</button></div>
       <div class="p-scroll">${waiting.length ? `<ul>${waiting.map((m) => askItem(m, list, list.indexOf(m), archived)).join("")}</ul>` : `<p class="s-empty">Nothing is waiting on you here.</p>`}
-      ${cleared.length ? `<details class="ask-cleared" data-key="cleared"><summary>Recently cleared</summary><ul>${cleared.map((m) => `<li><button class="ask-link grow" data-ask-show="${m.id}" title="Show it in the chat"><b>${esc(authorName(m.author))}</b> ${esc(snippet(m.text))}</button><button class="ask-link" data-ask-reopen="${m.id}">Reopen</button></li>`).join("")}</ul></details>` : ""}
+      ${cleared.length ? `<details class="ask-cleared" data-key="cleared"><summary>Recently cleared</summary><ul>${cleared.map((m) => `<li><button class="ask-link grow" data-ask-show="${m.id}" title="${esc(m.meta.ask.why ? `Closed: ${m.meta.ask.why}` : "Show it in the chat")}"><b>${esc(authorName(m.author))}</b> ${esc(snippet(m.text))}</button><button class="ask-link" data-ask-reopen="${m.id}">Reopen</button></li>`).join("")}</ul></details>` : ""}
       <p class="s-hint">Messages that @mention you, and requests for your OK. Replying or reacting to one clears it.</p></div>`;
     panel.querySelectorAll("details").forEach((d) => (d.open = opened.has(d.dataset.key)));
     panel.querySelectorAll(".ask-input").forEach(growDraft);
@@ -1202,7 +1207,19 @@
     asksDrawn = "";
     renderAsks();
   }
-  $("toggle-asks").addEventListener("click", () => setAsksOpen($("asks").hidden));
+  // Only your click on the button opens the panel for a tidy (ask-tidy.ts): not a restored panel, not a channel switch.
+  // The server closes the asks the conversation settled (it skips an unchanged channel), leaving out the ones you're answering.
+  function tidyAsks() {
+    const ch = currentChannel();
+    const asks = (S.msgs[S.current] || []).filter((m) => m.meta?.ask?.open);
+    if (!ch || ch.status === "archived" || !asks.length) return;
+    api(`/api/channels/${ch.id}/ask-tidy`, { skip: asks.filter(holdsDraft).map((m) => m.id) }).catch(() => {});
+  }
+  $("toggle-asks").addEventListener("click", () => {
+    const open = $("asks").hidden;
+    setAsksOpen(open);
+    if (open) tidyAsks();
+  });
 
   async function sendAnswer(id) {
     const chId = S.current;
@@ -1790,6 +1807,9 @@
       const list = S.msgs[e.channelId] || [];
       const i = list.findIndex((m) => m.id === e.message.id);
       if (i >= 0) list[i] = e.message;
+      // A tidy close of an ask you've started answering: it goes straight back open (kept), your text is still in askDrafts.
+      const ask = e.message.meta?.ask;
+      if (ask && !ask.open && ask.tidied && holdsDraft(e.message)) api(`/api/channels/${e.channelId}/ask`, { messageId: e.message.id, open: true }).catch(() => {});
       if (S.previews[e.channelId]?.id === e.message.id) S.previews[e.channelId] = e.message;
       if (e.channelId === S.current) {
         const old = document.querySelector(`.msg[data-id="${e.message.id}"]`);

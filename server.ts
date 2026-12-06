@@ -464,7 +464,7 @@ Bun.serve({
         return r.code === 0 ? json({ ok: true }) : json({ error: `Couldn't open ${file.name}.` }, 500);
       }
 
-      const m = p.match(/^\/api\/channels\/([^/]+)\/(messages|stop|stop-job|permission|permission-mode|tools|open-session|retry|continue|status|task|open-task|open-folder|react|feedback|ask|ask-split)$/);
+      const m = p.match(/^\/api\/channels\/([^/]+)\/(messages|stop|stop-job|permission|permission-mode|tools|open-session|retry|continue|status|task|open-task|open-folder|react|feedback|ask|ask-split|ask-tidy)$/);
       const ch = m && channels.get(m[1]);
       if (!m || !ch) return json({ error: "not found" }, 404);
 
@@ -503,6 +503,11 @@ Bun.serve({
       // The panel shows an open ask: Mozart splits it into its questions once (an "update" brings them).
       if (m[2] === "ask-split" && post) {
         team.splitAsk(ch, String(body.messageId)).catch(() => {});
+        return json({ ok: true });
+      }
+      // Opening the panel: the conversation may have settled some asks (ask-tidy.ts); the closes arrive as "update"s.
+      if (m[2] === "ask-tidy" && post) {
+        team.tidyAsks(ch, Array.isArray(body.skip) ? body.skip.map(String) : []).catch(() => {});
         return json({ ok: true });
       }
       if (m[2] === "ask" && post) return team.setAsk(ch, String(body.messageId), body.open === true) ? json({ ok: true }) : json({ error: "That message asks nothing." }, 404);

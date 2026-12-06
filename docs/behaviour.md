@@ -35,6 +35,21 @@ you haven't decided. Answer from the list (it goes out as a reply, so it reaches
 that teammate), decide the card, or press Done. Replying or reacting in the chat
 or in Slack clears a message too, as does a plain answer to the teammate that
 asked last. Recently cleared ones can be reopened.
+When you open the list with its button, a fresh Haiku run reads the channel's
+conversation, from ten messages before the oldest open message to the end, and
+closes the messages it has already settled: a later message from you or from the
+teammate who asked answered, withdrew or replaced it. It also reads the job,
+permission and tool cards as evidence: a later card with a clear outcome (a job
+that finished, a permission you allowed) can settle a question it plainly
+answers, and a card that is still waiting, blocked or ambiguous settles nothing.
+The cards themselves are never closed by it. Hover one under Recently
+cleared for the reason. It keeps any it isn't sure of, never changes a chat
+message, skips a channel nothing happened in since the last check, skips archived
+channels, and runs only when you click the button: not when the app starts with
+the list already open, and not when you switch channels. If it wants to close more than
+five at once, it closes none. Left alone: a message with several questions, one
+you're writing an answer to (if you start writing after the check, it comes
+straight back), and one you reopened (it stays open for good).
 
 **Prompt caching.** All chat turns run in one folder. The chat system prompt
 holds nothing per channel or per turn, and each turn only appends the channel's

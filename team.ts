@@ -9,6 +9,7 @@ import { addTools, agentFile, memoryDir, readAgent } from "./agents";
 import { resolveTools, suggestTools } from "./tool-catalog";
 import { ROSTER, TRIAGE, USER_NAME, addressedAtStart, handoffs, mentions, nameOf, teammate } from "./roster";
 import { decide } from "./mozart";
+import { fingerprint, openAsks, parseTidy, snapshot, tidyPrompt, tidySystem } from "./ask-tidy";
 import { mightAskSeveral, parseSplit, splitPrompt, splitSystem, type AskQuestion } from "./ask-split";
 import { recordResult } from "./usage";
 import { chatToolsFor, JOB_MODELS, quickAnswer, runAgent, SMALL_JOB, type Run, type RunResult } from "./runner";
@@ -147,6 +148,8 @@ export class Team {
   private jobRuns = new Map<string, Run>(); // `${channelId}:${jobId}`
   private stopping = new Set<string>();
   private causes = new Map<string, string>(); // `${channelId}:${agentId}` → the message that woke it, for answers.
+  private tidied = new Map<string, string>(); // channel id → what its "Waiting on you" list looked like at the last tidy (ask-tidy.ts)
+  private tidying = new Set<string>(); // channels being tidied now
   private splitting = new Set<string>(); // asks Mozart is splitting, or failed to split since the app started
   private closing = false; // an update is restarting the app: runs that end now leave no trace, and nobody is woken
 
@@ -195,13 +198,17 @@ export class Team {
     this.emit({ type: "activity", channelId: ch.id, agentId, status });
   }
 
-  /** Opens or closes what a teammate's message asks of you. False when the message asks nothing. */
-  setAsk(ch: Channel, messageId: string, open: boolean): boolean {
+  /**
+   * Opens or closes what a teammate's message asks of you. False when the message asks nothing. `tidy`: the reason, when the
+   * tidy (ask-tidy.ts) closes it; it goes out in this one update, so the page never sees a plain close first.
+   */
+  setAsk(ch: Channel, messageId: string, open: boolean, tidy?: string): boolean {
     const msg = messages.get(ch.id)?.find((m) => m.id === messageId);
     if (!msg?.meta?.ask) return false;
     if (msg.meta.ask.open === open) return true;
     const { questions } = msg.meta.ask;
-    msg.meta.ask = open ? { open, questions } : { open, closedAt: Date.now(), questions };
+    // A reopened ask is kept: the tidy leaves it alone.
+    msg.meta.ask = open ? { open, kept: true, questions } : { open, closedAt: Date.now(), ...(tidy !== undefined && { why: tidy, tidied: true }), questions };
     saveMessages(ch.id);
     this.emit({ type: "update", channelId: ch.id, message: msg });
     return true;
@@ -230,6 +237,36 @@ export class Team {
     msg.meta.ask.questions = questions;
     saveMessages(ch.id);
     this.emit({ type: "update", channelId: ch.id, message: msg });
+  }
+
+  /**
+   * Closes the open asks the conversation has settled (ask-tidy.ts), when the panel is opened. Skipped when the channel's
+   * messages and open asks are as they were at the last tidy; a failed run leaves the list as it is and is tried again
+   * next time. Only the ask is closed (it stays in "Recently cleared"): no message is changed or deleted.
+   */
+  async tidyAsks(ch: Channel, skip: string[] = [], ask: typeof quickAnswer = quickAnswer) {
+    const all = messages.get(ch.id) ?? [];
+    if (ch.status === "archived") return;
+    // `skip`: asks with an answer being typed (the page knows). A split ask (several questions, or one not split yet) is left to you: settling one question doesn't settle it.
+    const items = openAsks(all).filter((m) => !skip.includes(m.id) && !m.meta?.ask?.questions?.length && !(m.meta?.ask?.questions === undefined && mightAskSeveral(m.text)));
+    const snap = snapshot(all, items, ch.jobs);
+    if (!items.length || this.tidying.has(ch.id) || this.tidied.get(ch.id) === fingerprint(snap, openAsks(all).map((m) => m.id))) return;
+    this.tidying.add(ch.id);
+    try {
+      const answer = await ask(tidySystem(), tidyPrompt(all, (m) => line(m, ch.id), items, ch.jobs), MOZART_DIR, { agentId: "mozart", channelId: ch.id }, "mozart");
+      const now = messages.get(ch.id) ?? [];
+      const gone = parseTidy(answer, now, new Set(items.map((m) => m.id)), ch.jobs);
+      if (!gone) return;
+      for (const { id, why } of gone) {
+        const m = now.find((x) => x.id === id);
+        if (m) this.setAsk(ch, id, false, why); // `tidied`: the page puts it back if you've started answering
+      }
+      // What was seen before the run: a message that came meanwhile makes the next opening check again. With asks skipped
+      // the check wasn't complete, so it isn't remembered.
+      if (!skip.length) this.tidied.set(ch.id, fingerprint(snap, openAsks(messages.get(ch.id) ?? []).map((m) => m.id)));
+    } finally {
+      this.tidying.delete(ch.id);
+    }
   }
 
   /** Your plain answer (no reply picked) went to the teammate that asked last: its latest open question is answered. */
