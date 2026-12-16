@@ -174,3 +174,22 @@ test("a message that tags someone keeps its route, so a file right after goes to
   expect(filesRoute(messages.get(ch.id)!, file)?.to.sort()).toEqual(["elliot", "sherlock"]);
   expect(ask.id).toBeTruthy();
 });
+
+test("an app's message doesn't answer a teammate's question to you", async () => {
+  const team = new Team(() => {}, "http://127.0.0.1:1");
+  const t = team as any;
+  t.wake = () => {};
+  const ch = createChannel("app-not-answer", tmp);
+  const ask = team.post(ch, { author: "elliot", text: "Fix it? @Alex" });
+  expect(ask.meta?.ask?.open).toBe(true);
+  ch.waitingOn = "elliot";
+  const viaApp = team.userMessage(ch, "yes, go ahead", undefined, { sender: { id: "s1", name: "Claude Duet" } });
+  await until(() => !!viaApp.meta?.routedTo);
+  expect(ask.meta?.ask?.open).toBe(true);
+  expect(ch.waitingOn).toBe("elliot");
+  // The same words from you do.
+  const yours = send(t, ch, "yes, go ahead");
+  await until(() => !!yours.meta?.routedTo);
+  expect(ask.meta?.ask?.open).toBe(false);
+  expect(ch.waitingOn).toBeUndefined();
+});

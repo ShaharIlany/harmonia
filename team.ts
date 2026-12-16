@@ -308,12 +308,13 @@ export class Team {
     // A reply to a teammate's message goes to that teammate (no Mozart), unless the reply names someone.
     const atStart = addressedAtStart(text) ?? (target && teammate(target.author) ? target.author : undefined);
     const waitingOn = ch.waitingOn;
-    ch.waitingOn = undefined;
+    // An app posting for you (senders.ts) doesn't answer what a teammate asked you: it stays on your "Waiting on you".
+    if (!msg.meta?.sender) ch.waitingOn = undefined;
     saveChannels();
     this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
     this.closePauses(ch);
     if (ch.dm) {
-      if (!target && waitingOn === ch.dm) this.closeLatestAsk(ch, ch.dm, msg);
+      if (!target && !msg.meta?.sender && waitingOn === ch.dm) this.closeLatestAsk(ch, ch.dm, msg);
       if (ch.status !== "archived" && teammate(ch.dm)) this.wake(ch, ch.dm, msg);
       return msg;
     }
@@ -354,7 +355,7 @@ export class Team {
       }));
       for (const r of d.react) this.react(ch, msg.id, r.by, r.emoji);
       const heard = new Set([...d.to, ...d.react.map((r) => r.by)]);
-      if (msg.author === "user" && !msg.meta?.replyTo && waitingOn && heard.has(waitingOn) && (heard.size === 1 || addressed?.includes(waitingOn))) this.closeLatestAsk(ch, waitingOn, msg);
+      if (msg.author === "user" && !msg.meta?.sender && !msg.meta?.replyTo && waitingOn && heard.has(waitingOn) && (heard.size === 1 || addressed?.includes(waitingOn))) this.closeLatestAsk(ch, waitingOn, msg);
       // A message for a teammate by name that it answers, and a teammate's message nobody needs to answer, keep no note:
       // that's the usual case.
       // A message that names its teammates keeps only who it went to: a file sent right after it goes to them too (`filesRoute`).
@@ -370,7 +371,7 @@ export class Team {
       }
       for (const id of d.to) {
         // Your new message for a teammate still answering you here: it drops that answer and reads both messages in one turn.
-        if (msg.author === "user") this.interrupt(ch, id);
+        if (msg.author === "user" && !msg.meta?.sender) this.interrupt(ch, id);
         this.wake(ch, id, msg);
       }
     }).catch((e) => console.error(`Routing a message in ${ch.id} failed:`, e));
