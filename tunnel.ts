@@ -35,8 +35,8 @@ const ADDRESS_MS = 45_000;
 /** How long the address then gets to answer. Cloudflare publishes a quick tunnel's name about a minute after cloudflared
  * names it, and a resolver remembers "no such name" for 60 seconds, so 150 seconds sees a name published within a minute
  * and a half. Longer isn't worth it: a name that isn't there by then has mostly never been published, and a new tunnel
- * (below) is likelier to work than waiting on this one. A client that tries the address sooner gets Cloudflare's 502 or
- * 530 page. */
+ * (below) is likelier to work than waiting on this one. A client that tries the address sooner gets a DNS error (no such
+ * name), and once the name exists but the tunnel isn't connected yet, Cloudflare's 502 or 530 page. */
 const LIVE_MS = 150_000;
 /** Some quick tunnels are never published at all; a new one usually is. */
 const TRIES = 3;
@@ -294,10 +294,17 @@ export class Tunnel {
     const routed = await run(bin, ["tunnel", "route", "dns", name, hostname]);
     if (!routed.ok) return failed(`Pointing ${hostname} at the tunnel`, routed.out);
     // A hostname that isn't under one of the account's domains gets its record under a different name (mcp.other.com
-    // becomes mcp.other.com.example.com), so check the record is the one asked for.
-    const added = routed.out.match(/Added CNAME (\S+) which/)?.[1]?.toLowerCase();
-    if (added && added !== hostname)
-      return `Cloudflare made the record ${added}, not ${hostname}: ${hostname} isn't on a domain of the account you logged in with. Delete ${added} in the Cloudflare dashboard, then use a hostname under your own domain.`;
+    // becomes mcp.other.com.example.com), so check the record is the one asked for. cloudflared says "Added CNAME <name>
+    // which will route to this tunnel" for a new record and "<name> is already configured to route to your tunnel" when
+    // a try before already made it (the wording is in cloudflared's route dns code); save only when one of them names
+    // the typed hostname.
+    const named = [...routed.out.matchAll(/Added CNAME (\S+) which|(\S+) is already configured to route to your tunnel/g)].map((m) => (m[1] || m[2]).toLowerCase());
+    if (!named.includes(hostname)) {
+      const other = named[0];
+      return other
+        ? `Cloudflare made the record ${other}, not ${hostname}: ${hostname} isn't on a domain of the account you logged in with. Delete ${other} in the Cloudflare dashboard, then use a hostname under your own domain.`
+        : `cloudflared didn't say it pointed ${hostname} at the tunnel, so it wasn't saved. Check the record in the Cloudflare dashboard.`;
+    }
     return save(hostname, name);
   }
 

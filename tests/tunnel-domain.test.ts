@@ -46,7 +46,7 @@ case "$*" in
     echo "Created tunnel harmonia with id 11111111-2222-3333-4444-555555555555"; exit 0 ;;
   *"route dns"*taken.example.com*)
     echo "ERR Failed to add route: An A, AAAA, or CNAME record with that host already exists." >&2; exit 1 ;;
-  *"route dns"*) echo "Added CNAME to route"; exit 0 ;;
+  *"route dns"*) echo "INF Added CNAME $(echo "$*" | awk '{print $NF}') which will route to this tunnel" >&2; exit 0 ;;
   *" run "*)
     echo $$ > "${bin}/pid"; echo "INF Registered tunnel connection connIndex=0" >&2
     while :; do sleep 1; done ;;

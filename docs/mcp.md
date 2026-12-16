@@ -43,7 +43,7 @@ click **Tunnel off** at the bottom left of the sidebar, next to the Slack
 status. Harmonia starts a Cloudflare quick tunnel (`cloudflared tunnel --url`
 to a port of its own). It says **Tunnel on** only once the address is live:
 Cloudflare publishes the name a minute or so after cloudflared prints it, and
-until then a client gets Cloudflare's 502 or 530 page. Harmonia checks by asking
+until then a client gets a DNS error (no such name), then Cloudflare's 502 or 530 page. Harmonia checks by asking
 the address itself: a request to `/mcp` through the tunnel must reach Harmonia
 and get its 401 (no token). cloudflared gets 45 seconds to name an address and
 the address 150 seconds to go live. If either runs out, or cloudflared stops, it

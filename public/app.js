@@ -1652,7 +1652,7 @@
         t.state === "starting" && { info: "Waiting for cloudflared's address…" },
         t.state === "failed" && { info: t.detail || "The tunnel stopped." },
         t.state === "failed" && { label: "Try again", icon: "refresh", run: startTunnel },
-        t.state !== "failed" && { label: "Stop the tunnel", icon: "stop", danger: true, run: stopTunnel },
+        { label: "Stop the tunnel", icon: "stop", danger: true, run: stopTunnel },
       ],
       at,
       b,

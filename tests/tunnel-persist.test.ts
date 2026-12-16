@@ -73,7 +73,7 @@ case "$*" in
   *"tunnel create"*) echo "Created tunnel harmonia with id 11111111-2222-3333-4444-555555555555"; exit 0 ;;
   *"route dns"*)
     h=$(echo "$*" | awk '{print $NF}')
-    case "$h" in *outside.org) h="$h.example.com" ;; esac
+    case "$h" in *outside.org) h="$h.example.com" ;; *again.org) echo "INF $h.example.com is already configured to route to your tunnel tunnelID=11111111" >&2; exit 0 ;; esac
     echo "INF Added CNAME $h which will route to this tunnel tunnel=11111111" >&2; exit 0 ;;
   *" run "*) echo $$ > "${bin}/pid"; echo "INF Registered tunnel connection connIndex=0" >&2; while :; do sleep 1; done ;;
   *) echo $$ > "${bin}/pid"; echo "INF |  https://quiet-fox-test.trycloudflare.com  |" >&2; while :; do sleep 1; done ;;
@@ -136,6 +136,11 @@ test.skipIf(!posix)("a hostname that Cloudflare put under another name is refuse
   const msg = ((await r.json()) as any).error as string;
   expect(msg).toContain("mcp.outside.org.example.com");
   expect(msg).toContain("isn't on a domain");
+  expect(existsSync(settingsFile())).toBe(false);
+  // A second try says "already configured" instead of "Added CNAME", and still names the wrong record.
+  const again = await post("domain", { hostname: "mcp.again.org" });
+  expect(again.status).toBe(400);
+  expect(((await again.json()) as any).error).toContain("mcp.again.org.example.com");
   expect(existsSync(settingsFile())).toBe(false);
   expect((await post("domain", { hostname: "mcp.example.com" })).status).toBe(200);
   expect(saved().tunnelHostname).toBe("mcp.example.com");
