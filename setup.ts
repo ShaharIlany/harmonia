@@ -182,6 +182,7 @@ export const SETTING_SPECS: Record<string, Spec> = {
   updateRepo: { type: "string", hint: "The GitHub repo to update from, as owner/name. Default: the repo the app was built from." },
   tunnelHostname: { type: "string", live: true, hint: "A hostname on your Cloudflare domain (like mcp.example.com) for the tunnel to use, so its address stays the same. Set it from the Tunnel menu after logging in with Cloudflare. Empty: the tunnel gets a new random address each time." },
   tunnelName: { type: "string", live: true, hint: "The name of the Cloudflare tunnel behind tunnelHostname. Default: harmonia." },
+  tunnelOn: { type: "bool", live: true, hint: "Set by the Tunnel button: on while you want the tunnel open, so it comes back by itself when Harmonia restarts or updates. Stopping the tunnel clears it." },
   voiceLanguages: { type: "list", hint: "The languages voice notes are heard in, one per line (like he-IL and en-US). Default: the Mac's preferred languages." },
 };
 

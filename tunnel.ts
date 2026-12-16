@@ -71,16 +71,20 @@ async function inDns(host: string): Promise<boolean> {
   }
 }
 
+/** Whether a fixed address from settings is one Harmonia would have made: settings.json can be edited by hand, and these
+ * words go to cloudflared as arguments. */
+export const domainOk = (d: Domain) => HOSTNAME_RE.test(d.hostname) && NAME_RE.test(d.name);
+
 /** cloudflared's login certificate: `cloudflared tunnel login` stores it, and making a tunnel needs it. */
 const certFile = () => process.env.TUNNEL_ORIGIN_CERT || join(homedir(), ".cloudflared", "cert.pem");
 
 /** Runs cloudflared to the end: its output and whether it succeeded. */
-async function run(bin: string, args: string[]): Promise<{ ok: boolean; out: string }> {
+async function run(bin: string, args: string[]): Promise<{ ok: boolean; out: string; stdout: string }> {
   const p = Bun.spawn([bin, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => p.kill(), 60_000);
   const [o, e, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   clearTimeout(timer);
-  return { ok: code === 0, out: `${o}\n${e}` };
+  return { ok: code === 0, out: `${o}\n${e}`, stdout: o };
 }
 
 /** The status of a request to the address, or 0 when it can't be reached. */
@@ -145,6 +149,7 @@ export class Tunnel {
     const bin = this.opts.bin ?? findCloudflared();
     if (!bin) return `cloudflared isn't installed. Install it with: ${INSTALL_HINT}`;
     const domain = this.domain();
+    if (domain && !domainOk(domain)) return "The tunnel's domain settings (tunnelHostname, tunnelName) aren't valid. Set the domain again from the Tunnel menu, or clear it.";
     if (domain && !existsSync(certFile())) return "The tunnel's domain is set, but cloudflared isn't logged in to Cloudflare. Log in with Cloudflare again, or clear the domain.";
     const mcp = this.mcp;
     const listener = Bun.serve({
@@ -276,7 +281,8 @@ export class Tunnel {
     const listed = await run(bin, ["tunnel", "list", "--output", "json", "--name", name]);
     let id: string | undefined;
     try {
-      id = (JSON.parse(listed.out.slice(listed.out.indexOf("[")).trim()) as { id: string; name: string }[]).find((t) => t.name === name)?.id;
+      // stdout only: cloudflared's log lines are on stderr and aren't JSON. No tunnels at all prints null.
+      id = ((JSON.parse(listed.stdout.trim()) ?? []) as { id: string; name: string }[]).find((t) => t.name === name)?.id;
     } catch {}
     if (!id) {
       const made = await run(bin, ["tunnel", "create", name]);
@@ -287,6 +293,11 @@ export class Tunnel {
     }
     const routed = await run(bin, ["tunnel", "route", "dns", name, hostname]);
     if (!routed.ok) return failed(`Pointing ${hostname} at the tunnel`, routed.out);
+    // A hostname that isn't under one of the account's domains gets its record under a different name (mcp.other.com
+    // becomes mcp.other.com.example.com), so check the record is the one asked for.
+    const added = routed.out.match(/Added CNAME (\S+) which/)?.[1]?.toLowerCase();
+    if (added && added !== hostname)
+      return `Cloudflare made the record ${added}, not ${hostname}: ${hostname} isn't on a domain of the account you logged in with. Delete ${added} in the Cloudflare dashboard, then use a hostname under your own domain.`;
     return save(hostname, name);
   }
 

@@ -158,6 +158,11 @@ const tunnelDomain = () => {
   return typeof s.tunnelHostname === "string" && s.tunnelHostname ? { hostname: s.tunnelHostname, name: typeof s.tunnelName === "string" && s.tunnelName ? s.tunnelName : "harmonia" } : undefined;
 };
 const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }), setting("STUB") ? { published: async () => true } : {}, tunnelDomain);
+// A tunnel you left open comes back after a restart or an update (tunnelOn, set by the Tunnel button).
+if (liveSettings().tunnelOn === true) {
+  const err = tunnel.start();
+  if (err) console.error(`[tunnel] couldn't be reopened: ${err}`);
+}
 process.on("exit", () => tunnel.exit());
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.exit(), process.exit(0)));
 
@@ -426,9 +431,10 @@ Bun.serve({
       if (p === "/api/tunnel" && !post) return json(tunnel.status());
       if (p === "/api/tunnel/start" && post) {
         const err = tunnel.start();
+        if (!err) saveSettings({ tunnelOn: true });
         return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
       }
-      if (p === "/api/tunnel/stop" && post) return (tunnel.stop(), json(tunnel.status()));
+      if (p === "/api/tunnel/stop" && post) return (tunnel.stop(), saveSettings({ tunnelOn: null }), json(tunnel.status()));
       if (p === "/api/tunnel/login" && post) {
         const err = tunnel.login();
         return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
