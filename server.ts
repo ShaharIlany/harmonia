@@ -157,7 +157,7 @@ const tunnelDomain = () => {
   const s = liveSettings();
   return typeof s.tunnelHostname === "string" && s.tunnelHostname ? { hostname: s.tunnelHostname, name: typeof s.tunnelName === "string" && s.tunnelName ? s.tunnelName : "harmonia" } : undefined;
 };
-const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }), setting("STUB") ? async () => true : undefined, tunnelDomain);
+const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }), setting("STUB") ? { published: async () => true } : {}, tunnelDomain);
 process.on("exit", () => tunnel.exit());
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.exit(), process.exit(0)));
 

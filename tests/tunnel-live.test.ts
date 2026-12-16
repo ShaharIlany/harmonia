@@ -11,7 +11,7 @@ const script = `
 import { Tunnel } from ${JSON.stringify(join(import.meta.dir, "..", "tunnel.ts"))};
 const seen = [];
 let published = false;
-const t = new Tunnel(async () => new Response("x"), (s) => seen.push(s), async (host) => (seen.hosts = [...(seen.hosts ?? []), host], published));
+const t = new Tunnel(async () => new Response("x"), (s) => seen.push(s), { published: async (host) => (seen.hosts = [...(seen.hosts ?? []), host], published) });
 const err = t.start();
 await Bun.sleep(1200);
 const before = seen.at(-1)?.state;

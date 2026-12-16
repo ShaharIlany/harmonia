@@ -30,10 +30,14 @@ export const INSTALL_HINT = "brew install cloudflared";
 const LOGIN_TIMEOUT = 300_000;
 const HOSTNAME_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
-/** How long a start gets, from cloudflared's first line until its address answers. cloudflared names the address at once,
+/** How long one try gets, from cloudflared's first line until its address answers. cloudflared names the address at once,
  * but Cloudflare publishes the name in DNS a minute or more later (sometimes much more); a client that tries the address
- * before that gets Cloudflare's 502 or 530 page. */
-const START_TIMEOUT = 240_000;
+ * before that gets Cloudflare's 502 or 530 page. The public resolver remembers "no such name" for 60 seconds, so a try
+ * is long enough to see a name published at about a minute and a half. */
+const TRY_MS = 150_000;
+/** Some quick tunnels are never published at all; a new one usually is. */
+const TRIES = 3;
+const POLL_MS = 3000;
 // A quick tunnel's name is words joined by hyphens (seasonal-deck-organisms-sf). The hyphen keeps out the service's own
 // address, which cloudflared names when it can't get a tunnel (https://api.trycloudflare.com/tunnel).
 const URL_RE = /https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com(?![\w./-])/;
@@ -76,6 +80,15 @@ async function run(bin: string, args: string[]): Promise<{ ok: boolean; out: str
   return { ok: code === 0, out: `${o}\n${e}` };
 }
 
+/** What a test replaces: how the name is looked up, how cloudflared is started, and the timings. */
+export type TunnelOptions = {
+  published?: (host: string) => Promise<boolean>;
+  spawn?: (cmd: string[]) => Subprocess;
+  bin?: string;
+  tryMs?: number;
+  pollMs?: number;
+};
+
 export class Tunnel {
   private child?: Subprocess;
   private listener?: Server<undefined>;
@@ -83,11 +96,12 @@ export class Tunnel {
   private loginChild?: Subprocess;
   private loginView: Pick<TunnelState, "login" | "loginUrl" | "loginDetail"> = {};
 
-  /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else. `domain` is the fixed address from settings, if any. */
+  /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else. `opts` is what a test replaces; `domain`
+   * is the fixed address from settings, if any. */
   constructor(
     private mcp: (req: Request) => Promise<Response>,
     private emit: (t: TunnelState) => void,
-    private isPublished: (host: string) => Promise<boolean> = published,
+    private opts: TunnelOptions = {},
     private domain: () => Domain | undefined = () => undefined,
   ) {}
 
@@ -103,28 +117,46 @@ export class Tunnel {
   /** Starts the tunnel; an error if it can't. Its address comes later, as a change of state. */
   start(): string | undefined {
     if (this.child) return;
-    const bin = findCloudflared();
+    return this.run(1);
+  }
+
+  /** One try: a new cloudflared and a new address. A try that ends without a live address starts the next, up to TRIES. */
+  private run(attempt: number): string | undefined {
+    const bin = this.opts.bin ?? findCloudflared();
     if (!bin) return `cloudflared isn't installed. Install it with: ${INSTALL_HINT}`;
     const domain = this.domain();
     if (domain && !existsSync(certFile())) return "The tunnel's domain is set, but cloudflared isn't logged in to Cloudflare. Log in with Cloudflare again, or clear the domain.";
     const mcp = this.mcp;
-    this.listener = Bun.serve({
+    const listener = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: (req) => (new URL(req.url).pathname === "/mcp" ? mcp(req) : new Response("Only /mcp is reachable through the tunnel.", { status: 404 })),
     });
-    const origin = `http://127.0.0.1:${this.listener.port}`;
+    const origin = `http://127.0.0.1:${listener.port}`;
     const cmd = domain ? [bin, "tunnel", "--no-autoupdate", "run", "--url", origin, domain.name] : [bin, "tunnel", "--no-autoupdate", "--url", origin];
-    const child = Bun.spawn(process.platform === "win32" ? cmd : ["/bin/sh", "-c", TIED, "sh", ...cmd], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const argv = process.platform === "win32" ? cmd : ["/bin/sh", "-c", TIED, "sh", ...cmd];
+    let child: Subprocess;
+    try {
+      child = this.opts.spawn ? this.opts.spawn(argv) : Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    } catch (e) {
+      listener.stop(true);
+      return `cloudflared couldn't be started: ${(e as Error).message}`;
+    }
+    this.listener = listener;
     this.child = child;
-    this.set({ state: "starting" });
+    this.set({ state: "starting", detail: `Try ${attempt} of ${TRIES}…` });
     let log = "";
     let said = false;
+    // This try is over without an address a client can reach: the next one, or the end.
+    const giveUp = (why: string) => {
+      this.stopChild();
+      const err = attempt < TRIES ? this.run(attempt + 1) : why + lastLine(log);
+      if (err) this.set({ state: "failed", detail: err });
+    };
     const timer = setTimeout(() => {
       if (this.child !== child || this.view.state !== "starting") return;
-      this.stopChild();
-      this.set({ state: "failed", detail: `The tunnel's address wasn't live after ${START_TIMEOUT / 1000} seconds; stop it and start it again.${lastLine(log)}` });
-    }, START_TIMEOUT);
+      giveUp(`The tunnel's address wasn't live after ${TRIES} tries of ${(this.opts.tryMs ?? TRY_MS) / 1000} seconds; start it again.`);
+    }, this.opts.tryMs ?? TRY_MS);
     // cloudflared logs to stderr; read both in case that changes.
     const read = async (stream: ReadableStream<Uint8Array>) => {
       const dec = new TextDecoder();
@@ -142,22 +174,23 @@ export class Tunnel {
     void read(child.stdout as ReadableStream<Uint8Array>).catch(() => {});
     void child.exited.then((code) => {
       clearTimeout(timer);
-      if (this.child !== child) return; // stopped on purpose
-      this.stopChild();
-      this.set({ state: "failed", detail: `cloudflared stopped (exit ${code}).${lastLine(log)}` });
+      if (this.child !== child) return; // stopped on purpose, or this try is already over
+      giveUp(`cloudflared stopped (exit ${code}).`);
     });
+    return;
   }
 
   /** Moves to "on" once the address resolves, so the address that's shown is one a client can reach. */
   private async whenLive(child: Subprocess, url: string, timer: ReturnType<typeof setTimeout>) {
     const host = new URL(url).hostname;
+    const check = this.opts.published ?? published;
     while (this.child === child && this.view.state === "starting") {
-      if (await this.isPublished(host)) {
+      if (await check(host)) {
         if (this.child !== child || this.view.state !== "starting") return;
         clearTimeout(timer);
         return this.set({ state: "on", url, mcpUrl: `${url}/mcp` });
       }
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, this.opts.pollMs ?? POLL_MS));
     }
   }
 
