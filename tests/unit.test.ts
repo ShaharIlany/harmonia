@@ -1,7 +1,7 @@
 // Unit tests for the pure functions. tests/setup.ts (the bunfig preload) points the data folder and home at temp
 // folders before these modules load.
-import { describe, expect, test } from "bun:test";
-import { fallback, parseDecision } from "../mozart";
+import { afterAll, describe, expect, test } from "bun:test";
+import { decide, fallback, onlyFiles, parseDecision } from "../mozart";
 import { markedPick, mightAskSeveral, parseSplit } from "../ask-split";
 import { addressedAtStart, handoffs, mentions } from "../roster";
 import { bubbles, etaWarning, parseTask, readEta } from "../team";
@@ -121,6 +121,45 @@ describe("fallback", () => {
   test("a teammate the channel is waiting on gets the answer", () => {
     const all = [msg("elliot", "working"), msg("user", "yes")];
     expect(fallback(all, all[1], "leo").to).toEqual(["leo"]);
+  });
+});
+
+describe("a message that is only a file", () => {
+  const file = { name: "Pasted image.png" } as any;
+  const shot = (text = ""): Message => ({ ...msg("user", text), meta: { files: [file] } });
+  test("is recognised, and a caption or no file is not", () => {
+    expect(onlyFiles(shot())).toBe(true);
+    expect(onlyFiles(shot("see this"))).toBe(false);
+    expect(onlyFiles(msg("user", ""))).toBe(false);
+  });
+  test("after Elliot's post routes to Elliot", () => {
+    const all = [msg("user", "run it"), msg("elliot", "done, 3 findings"), shot()];
+    expect(fallback(all, all[2]).to).toEqual(["elliot"]);
+  });
+});
+
+describe("decide for a message that is only a file", () => {
+  const file = { name: "Pasted image.png" } as any;
+  const shot = (): Message => ({ ...msg("user", ""), id: "shot", meta: { files: [file] } });
+  const stubBefore = process.env.HARMONIA_STUB;
+  afterAll(() => {
+    if (stubBefore === undefined) delete process.env.HARMONIA_STUB;
+    else process.env.HARMONIA_STUB = stubBefore;
+  });
+  const route = async (all: Message[]) => {
+    process.env.HARMONIA_STUB = "1"; // the rules decide, no Haiku run
+    const ch = { id: "c", name: "c" } as any;
+    return (await decide({ ch, all, msg: all[all.length - 1], line: (m) => m.text })).to;
+  };
+  test("after Elliot's post goes to Elliot", async () => {
+    expect(await route([msg("user", "run it"), msg("elliot", "done"), shot()])).toEqual(["elliot"]);
+  });
+  test("after '@Leo text' goes to Leo, not the last speaker", async () => {
+    expect(await route([msg("elliot", "done"), msg("user", "@Leo look at this"), shot()])).toEqual(["leo"]);
+  });
+  test("after a message with a stored route goes where it went", async () => {
+    const prev = { ...msg("user", "what now?"), meta: { routedTo: ["sherlock"] } };
+    expect(await route([msg("elliot", "done"), prev, shot()])).toEqual(["sherlock"]);
   });
 });
 

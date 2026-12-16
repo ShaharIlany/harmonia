@@ -11,7 +11,10 @@ import notificationsJs from "./public/notifications.js" with { type: "file" };
 import pictureViewerJs from "./public/picture-viewer.js" with { type: "file" };
 import feedbackJs from "./public/feedback.js" with { type: "file" };
 import markdownJs from "./public/markdown.js" with { type: "file" };
+import transcriptJs from "./public/transcript.js" with { type: "file" };
+import transcriptHtml from "./public/transcript.html" with { type: "file" };
 import listsJs from "./public/lists.js" with { type: "file" };
+import cardsJs from "./public/cards.js" with { type: "file" };
 import styleCss from "./public/style.css" with { type: "file" };
 import rubikTtf from "./public/fonts/Rubik.ttf" with { type: "file" };
 import type { ServerWebSocket } from "bun";
@@ -22,12 +25,16 @@ import { CLAUDE, onUsage, probeUsage, type Usage } from "./runner";
 import { CHANNEL_STATUSES, PERMISSION_MODES, agentSessions, channels, createChannel, dmOf, messages, saveChannels, saveMessages,type Channel, type ChannelStatus, type Message } from "./store";
 import { CLICKUP_TASK_PREFIX, CLICKUP_WORKSPACE } from "./paths";
 import { setting } from "./env";
-import { applyUpdate, checkForUpdates, noteActivity, startUpdates, updateStatus, type UpdateStatus } from "./updates";
+import { applyUpdate, cantRestart, checkForUpdates, noteActivity, restartPending, restartWhenIdle, startUpdates, updateStatus, type UpdateStatus } from "./updates";
 import { DEFAULT_CWD, TEAM_AGENTS, Team, allChannels, defaultPermissionMode, jobTitle,type Event } from "./team";
 import { SlackBridge, type SlackEvent } from "./slack";
 import { claudeProjects } from "./projects";
 import { fixLedger, usageSummary } from "./usage";
+import { readTranscript, sessionFile, subagentFile, subagents } from "./transcript";
 import { readSettings, saveSettings, setupChecks } from "./setup";
+import { handleMcp } from "./mcp";
+import { createSender, deleteSender, listSenders, regenerateToken, senderLogo, updateSender, type SenderView } from "./senders";
+import { Tunnel, type TunnelState } from "./tunnel";
 import { INLINE_IMAGE, MAX_FILE, attachmentPath, dropUnsent, fileSize, findAttachment, saveAttachment, stage, takeStaged } from "./attachments";
 
 const PORT = Number(process.env.PORT ?? 4747);
@@ -45,7 +52,10 @@ const PUBLIC: Record<string, string> = {
   "picture-viewer.js": pictureViewerJs,
   "feedback.js": feedbackJs,
   "markdown.js": markdownJs,
+  "transcript.js": transcriptJs,
+  "transcript.html": transcriptHtml as unknown as string,
   "lists.js": listsJs,
+  "cards.js": cardsJs,
   "style.css": styleCss,
   "fonts/Rubik.ttf": rubikTtf,
 };
@@ -53,10 +63,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Only this page may drive the team: the agents can edit files and run commands.
 const ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
+// A page on another site can point its own name at 127.0.0.1 (DNS rebinding) and then read any GET without an Origin
+// check. Its requests still carry its own name in Host, so reading needs Host to be this server's.
+const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
+
+// Headers a tunnel or reverse proxy adds to what it forwards.
+const PROXIED = ["x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connecting-ip", "x-real-ip"];
 
 const sockets = new Set<ServerWebSocket<unknown>>();
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
-const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
+const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "senders"; senders: SenderView[] } | { type: "tunnel"; tunnel: TunnelState } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
   const data = JSON.stringify(e);
   for (const s of sockets) s.send(data);
   if ("channelId" in e || e.type === "channel") toSlack?.(e as Event); // "channel": its status and task, in Slack's topic
@@ -112,13 +128,33 @@ function setStatus(ch: Channel, status: ChannelStatus | undefined): string | und
   return err;
 }
 
+/** A new channel, from the page or from /mcp: shown everywhere, and in Slack when it's connected. */
+function newChannel(name: string, cwd: string): Channel {
+  const ch = createChannel(name, cwd);
+  broadcast({ type: "channel", channel: ch });
+  slack.channelAdded(ch); // a private Slack channel for it, when Slack is connected
+  return ch;
+}
+
+// What a sender (senders.ts) does through /mcp goes the way the page's own requests go.
+const mcpDeps = {
+  post: (ch: Channel, text: string, sender: { id: string; name: string }) => void team.userMessage(ch, text, undefined, { sender }),
+  create: newChannel,
+  archive: (ch: Channel) => setStatus(ch, "archived"),
+  defaultCwd: DEFAULT_CWD,
+  used: noteActivity,
+};
+
 if (!channels.size) createChannel("general", DEFAULT_CWD);
 dropUnsent(messages);
 
 // A bug in a timer or promise chain is logged, not fatal: the server and everyone's chats keep running.
 process.on("uncaughtException", (e) => console.error("Uncaught exception:", e instanceof Error ? e.stack ?? e : e));
 process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e instanceof Error ? e.stack ?? e : e));
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), process.exit(0)));
+// The sidebar's tunnel (tunnel.ts) ends with the server, so no cloudflared is left serving a port nobody listens on.
+const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }));
+process.on("exit", () => tunnel.stopChild());
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.stopChild(), process.exit(0)));
 
 // Over-the-air updates (updates.ts). "Restart to update" restarts now: whatever is working is written down first and
 // picked up again by the next build. An automatic install waits until no teammate or job is working.
@@ -162,6 +198,8 @@ const state = () => ({
   sessions: team.sessions(),
   slack: slack.status(),
   slackLinks: slack.linkViews(),
+  senders: listSenders(),
+  tunnel: tunnel.status(),
   defaultCwd: DEFAULT_CWD,
   stub: !!setting("STUB"),
   channels: allChannels(),
@@ -247,8 +285,22 @@ Bun.serve({
     message: () => {},
   },
   async fetch(req, server) {
-    const url = new URL(req.url);
+    let url: URL;
+    try {
+      url = new URL(req.url);
+    } catch {
+      return new Response("Bad request", { status: 400 }); // no Host header: nothing to answer
+    }
     const p = url.pathname;
+
+    // The MCP endpoint (mcp.ts), reached through a tunnel: not this page's Host or Origin, so a sender's bearer token
+    // is what lets a request in. The sidebar's tunnel has a listener of its own (tunnel.ts); this one is for a tunnel
+    // you run yourself in front of this port.
+    if (p === "/mcp") return handleMcp(req, mcpDeps);
+    // Everything else, the WebSocket too, trusts that its caller is on this computer (an Origin header is easy to forge
+    // outside a browser). A tunnel or proxy (cloudflared, ngrok) says it forwarded the request: through one, only /mcp
+    // answers.
+    if (PROXIED.some((h) => req.headers.has(h))) return new Response("Only /mcp is reachable through a tunnel.", { status: 403 });
 
     if (p === "/ws") {
       if (!ORIGINS.has(req.headers.get("origin") ?? "")) return new Response("forbidden", { status: 403 });
@@ -287,6 +339,7 @@ Bun.serve({
     }
 
     if (p.startsWith("/api/")) {
+      if (req.method === "GET" && !HOSTS.has(req.headers.get("host") ?? "")) return json({ error: "forbidden" }, 403);
       if (req.method !== "GET") {
         if (!ORIGINS.has(req.headers.get("origin") ?? "") || !req.headers.get("content-type")?.includes("application/json"))
           return json({ error: "forbidden" }, 403);
@@ -329,11 +382,48 @@ Bun.serve({
 
       // ----- Setup check and settings.json (setup.ts) -----
       if (p === "/api/setup" && !post) return json({ checks: await setupChecks(() => cliAuth(true), updateStatus()) });
-      if (p === "/api/settings" && !post) return json(readSettings());
+      // With the default permission mode in effect now, which the page shows and the channel header marks, and whether
+      // a restart for the settings can happen (and who it waits for).
+      const restartState = () => ({ cant: cantRestart(), working: working(), pending: restartPending() });
+      if (p === "/api/settings" && !post) return json({ ...readSettings(), defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
       if (p === "/api/settings" && post) {
         const r = saveSettings(body);
+        return "error" in r ? json(r, 400) : json({ ...r, defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
+      }
+      if (p === "/api/restart" && post) {
+        const err = restartWhenIdle();
+        if (err) return json({ error: err }, 409);
+        const n = working();
+        return json({ message: n ? `Harmonia restarts when the ${n} teammate${n === 1 ? " or job" : "s or jobs"} working now ${n === 1 ? "is" : "are"} done.` : "Restarting…", restartState: restartState() });
+      }
+
+      // ----- Senders (senders.ts): apps that post through /mcp -----
+      if (p === "/api/senders" && !post) return json(listSenders());
+      if (p === "/api/senders" && post) {
+        const r = createSender(body.name, body.logo);
+        if (!("error" in r)) broadcast({ type: "senders", senders: listSenders() });
         return "error" in r ? json(r, 400) : json(r);
       }
+      const sd = p.match(/^\/api\/senders\/([0-9a-f-]{8})(?:\/(logo|token|delete))?$/);
+      if (sd) {
+        if (sd[2] === "logo" && !post) {
+          const logo = senderLogo(sd[1]);
+          return logo ? new Response(logo.bytes, { headers: { "content-type": logo.type, "x-content-type-options": "nosniff", "cache-control": "no-cache" } }) : json({ error: "No logo." }, 404);
+        }
+        if (!post) return json({ error: "not found" }, 404);
+        const r = sd[2] === "token" ? regenerateToken(sd[1]) : sd[2] === "delete" ? (deleteSender(sd[1]) ? { ok: true } : { error: "No such sender." }) : !sd[2] ? updateSender(sd[1], body) : { error: "not found" };
+        if (typeof r === "string" || "error" in r) return json({ error: typeof r === "string" ? r : r.error }, 400);
+        broadcast({ type: "senders", senders: listSenders() });
+        return json(r);
+      }
+
+      // ----- The tunnel (tunnel.ts) for /mcp. Like all of /api, never reachable through the tunnel itself (PROXIED). -----
+      if (p === "/api/tunnel" && !post) return json(tunnel.status());
+      if (p === "/api/tunnel/start" && post) {
+        const err = tunnel.start();
+        return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
+      }
+      if (p === "/api/tunnel/stop" && post) return (tunnel.stop(), json(tunnel.status()));
 
       // ----- Slack -----
       const slackState = () => ({ slack: slack.status(), links: slack.linkViews() });
@@ -374,15 +464,17 @@ Bun.serve({
       // Your Claude projects (projects.ts), offered as a new channel's folder.
       if (p === "/api/projects") return json(claudeProjects());
 
+      // The New channel box checks its folder as you type.
+      if (p === "/api/folder-check" && post) {
+        const path = String(body.path ?? "").trim();
+        return json({ exists: !!path && existsSync(path) && statSync(path).isDirectory() });
+      }
       if (p === "/api/channels" && post) {
         const name = String(body.name ?? "").trim();
         const cwd = String(body.cwd ?? "").trim() || DEFAULT_CWD;
         if (!name) return json({ error: "Give the channel a name." }, 400);
         if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return json({ error: `No such folder: ${cwd}` }, 400);
-        const ch = createChannel(name, cwd);
-        broadcast({ type: "channel", channel: ch });
-        slack.channelAdded(ch); // a private Slack channel for it, when Slack is connected
-        return json(ch);
+        return json(newChannel(name, cwd));
       }
 
       // Your DM with a teammate: made the first time you open it.
@@ -462,6 +554,32 @@ Bun.serve({
         if (!f[3] || !post) return json({ error: "not found" }, 404);
         const r = await (f[3] === "reveal" ? revealPath(path) : openPath(path));
         return r.code === 0 ? json({ ok: true }) : json({ error: `Couldn't open ${file.name}.` }, 500);
+      }
+
+      // A job's transcript, read from its Claude Code session file: what the page asks for is a channel, a job (both
+      // looked up here) and byte offsets, never a path.
+      const tr = p.match(/^\/api\/channels\/([^/]+)\/jobs\/([^/]+)\/transcript$/);
+      if (tr && !post) {
+        const tch = channels.get(tr[1]);
+        const job = tch && /^j\d+$/.test(tr[2]) ? tch.jobs.find((j) => j.id === tr[2]) : undefined;
+        if (!tch || !job) return json({ error: "No such job." }, 404);
+        const num = (name: string) => {
+          const v = url.searchParams.get(name);
+          return v === null ? undefined : /^\d{1,15}$/.test(v) ? Number(v) : NaN;
+        };
+        const after = num("after");
+        const before = num("before");
+        const sub = url.searchParams.get("sub");
+        if (Number.isNaN(after) || Number.isNaN(before)) return json({ error: "after and before are byte offsets." }, 400);
+        // The status is read before the file: a page that is told the job ended has then been given all of it.
+        const who = teammate(job.agentId);
+        const info = { status: job.status, job: { id: job.id, title: job.title, agent: who && { name: who.name, color: who.color } } };
+        const main = sessionFile(tch.cwd, job.sessionId);
+        const file = main && (sub === null ? main : subagentFile(main, sub));
+        const none = { entries: [], offset: 0, start: 0, size: 0, missing: true as const };
+        // A file that goes away or can't be read between the lookup and the read is a page too, not a 500.
+        const page = file ? await readTranscript(file, after, before, sub !== null).then((r) => ({ ...r, subs: subagents(main!) }), () => ({ ...none, unreadable: true as const })) : none;
+        return Response.json({ ...page, ...info }, { headers: { "cache-control": "no-store" } });
       }
 
       const m = p.match(/^\/api\/channels\/([^/]+)\/(messages|stop|stop-job|permission|permission-mode|tools|open-session|retry|continue|status|task|open-task|open-folder|react|feedback|ask|ask-split|ask-tidy)$/);

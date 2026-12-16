@@ -1,0 +1,82 @@
+# MCP
+
+Harmonia has an MCP endpoint, so another Claude (Claude Duet, a Claude Code
+session, the Claude app) can read the channels and post in them. It speaks
+Streamable HTTP at `/mcp` on Harmonia's own port: `http://localhost:4747/mcp`.
+
+## Senders
+
+Every app that connects is a **sender**. Make one on the **Setup check** page
+(the link at the bottom of the sidebar), under **Senders**: give it a name, and
+a logo if you like (PNG, JPEG, GIF or WebP, under 190 KB). Harmonia shows its
+token once, right then: copy it. Only a hash of it is kept (`senders.json` in
+the data folder), so a lost token can't be shown again; **New token** makes
+another and the old one stops working at once. **Delete** takes the sender and
+its token away; what it posted stays.
+
+A sender's message shows its name and logo, and otherwise works like one you
+typed: `@Name` (or `Name, …` at the start) wakes that teammate, and anything
+else goes to the channel's Mozart. The teammates read it as
+`Claude Duet (an app posting for <you>)`, and never take it for your OK to
+commit, push, send or deploy. In a channel linked to Slack it goes
+out under your name, starting with the sender's.
+
+## Tools
+
+- `list_channels`: the channels and their working folders (archived ones with
+  `include_archived`).
+- `read_channel`: a channel's latest messages (30, up to 200), one per line.
+- `send_message`: posts `text` in a channel as the sender.
+- `create_channel`: a new channel, working in Harmonia's default working
+  folder or in a folder another channel already works in. Any other folder
+  is refused: a channel for a new folder is made in Harmonia.
+- `archive_channel`: archives a channel; refused while someone works there.
+
+A channel is named by its id (from `list_channels`) or its name, with or
+without `#`. Your DMs with teammates are out of reach: no tool lists, reads,
+posts in or archives them.
+
+## Through a tunnel
+
+Harmonia listens only on this computer (127.0.0.1). To reach it from elsewhere,
+click **Tunnel off** at the bottom left of the sidebar, next to the Slack
+status. Harmonia starts a Cloudflare quick tunnel (`cloudflared tunnel --url
+http://127.0.0.1:4747`); when it says **Tunnel on**, click it to copy the MCP
+address (`https://<random-name>.trycloudflare.com/mcp`) or to stop the tunnel.
+The address changes every time the tunnel starts, and the tunnel stops when
+Harmonia quits (or crashes). cloudflared forwards to a port of its own that
+answers only `/mcp`, so the page, its API and its live feed can't be reached
+through it. It needs cloudflared (`brew install cloudflared`); without it,
+the button shows that command.
+
+You can also run a tunnel yourself, in front of port 4747:
+
+```sh
+cloudflared tunnel --url http://localhost:4747
+# or
+ngrok http 4747
+```
+
+Then give the client the tunnel's address with `/mcp` at the end, and the
+sender's token as a header:
+
+```
+URL:     https://<your-tunnel>/mcp
+Header:  Authorization: Bearer hmn_…
+```
+
+For Claude Code:
+
+```sh
+claude mcp add --transport http harmonia https://<your-tunnel>/mcp \
+  --header "Authorization: Bearer hmn_…"
+```
+
+A request without a valid token gets `401`. Only `/mcp` answers through a
+tunnel: a request that a tunnel or proxy forwarded (it carries
+`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP` or `X-Real-IP`, which
+cloudflared and ngrok add) gets `403` anywhere else (the live feed, `/ws`, too), since the page and its API
+trust that their caller is on this computer. A tunnel set up to strip those
+headers would open the whole API, so don't. Anyone with a sender's token can post as you and
+make or archive channels, so keep it like a password and revoke it (**New
+token** or **Delete**) if it leaks.

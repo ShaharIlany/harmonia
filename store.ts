@@ -18,6 +18,7 @@ export type Message = {
     answers?: string; // teammate messages: the message its turn was woken for (Slack puts it in that message's thread)
     files?: Attachment[]; // files attached to it (attachments.ts): yours, from the app or Slack, or a guest's in Slack
     voice?: { language: string }; // a voice note from Slack: its text is what was said, in this language (voice.ts)
+    sender?: { id: string; name: string }; // author "user": posted for you by an outside app through /mcp (senders.ts)
     interim?: boolean; // a teammate's "checking…" line before it used a tool; no notification
     reactions?: { by: string; emoji: string }[]; // a teammate's emoji-only reply lands here, on the message it answered
     // A teammate's message that @mentions you: it waits on you while open (the "Waiting on you" panel). Closed by
@@ -37,6 +38,7 @@ export type Message = {
     routeReact?: string[]; // user messages: the teammates Mozart had react to it instead of answering (meta.reactions)
     feedbackFor?: string; // user messages: feedback for this teammate on the replyTo message (it amends its rules)
     routeWhy?: string;
+    routeBy?: "mozart" | "rule"; // who decided routedTo: the channel's Mozart, or a rule when Mozart failed or isn't running
     jobId?: string; // kind "job": the card for that job
     retried?: boolean; // kind "error": Try again was used
     // author "system": the chat paused after too many handoffs. `agents`: the teammates it held back, which Continue wakes,
@@ -76,6 +78,7 @@ export type Job = {
   feedback?: boolean; // a feedback job: the teammate amending its own rules (its title quotes the feedback)
   size?: "small"; // older jobs: ran at Sonnet and medium effort (SMALL_JOB); kept when continued
   model?: string; // the model the job runs on ("sonnet", "opus"): the teammate's pick, else its agent file's; kept when continued
+  permissionMode?: PermissionMode; // what it last ran under, so its card can say so when that wasn't the default
   baseline?: number; // input tokens of its first API call: what a job carries before it has done anything
 };
 

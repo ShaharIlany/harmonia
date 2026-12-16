@@ -133,7 +133,8 @@ export class SlackBridge {
   private asks: Record<string, Ask>; // ts of a ⚠️ question in your DM → the message it's about
   private sending: Promise<void> = Promise.resolve();
   private inbound: Promise<unknown> = Promise.resolve(); // Slack messages are taken in one at a time, in order
-  private rev = 0;
+  // Starts from the clock, not 0: an open page ignores a view older than the one it holds, so a restarted server must outrank the last one.
+  private rev = Date.now();
   private mateTokens = new Map<string, string>(); // teammate id → its own app's bot token
   private mateIn = new Set<string>(); // "teammate id:conversation": its bot is in that channel
   // A channel's status and ClickUp task, in its Slack channel's topic and bookmarks.
@@ -1589,7 +1590,8 @@ export class SlackBridge {
       const root = this.threadOf(link, ch, m);
       this.inSlack.delete(ch.id); // you're writing in the app now: no typing messages in Slack
       if (m.meta?.files?.length) return void this.sendFiles(link, ch, m, root);
-      return this.postAs(USER_LOOK, link.conversationId, { markdown: m.text }, { thread: root, ref });
+      const text = m.meta?.sender ? `*${m.meta.sender.name}:* ${m.text}` : m.text; // posted for you by an app (mcp.ts)
+      return this.postAs(USER_LOOK, link.conversationId, { markdown: text }, { thread: root, ref });
     }
     const thread = this.threadOf(link, ch, m);
     if (m.author === "system") return this.postAs(undefined, link.conversationId, card(m, ch) ?? { markdown: `_${m.text}_` }, { thread, ref });

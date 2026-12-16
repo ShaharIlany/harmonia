@@ -61,6 +61,7 @@ signed in, the agent files, the folders) and opens by itself when something is m
 - **Chat sessions and jobs:** each teammate has one chat session, and starts jobs for real work: [How it behaves](docs/behaviour.md).
 - **Feedback:** ✎ on a message makes the teammate amend its own rules: [How it behaves](docs/behaviour.md).
 - **Slack:** the teammates can talk in Slack through one app: [Slack](docs/slack.md).
+- **MCP:** another Claude (Claude Duet, say) can read and post in the channels through `/mcp`, with a token: [MCP](docs/mcp.md).
 - **Usage page:** your plan's usage and what the runs cost: [How it behaves](docs/behaviour.md).
 - **Permissions:** what a channel's jobs may do without asking, and the macOS sandbox: [How it behaves](docs/behaviour.md) and [Settings](docs/settings.md).
 
@@ -81,6 +82,7 @@ To try a pull request before it's merged, ask Claude Code in a checkout: **"let 
 
 - [How it behaves](docs/behaviour.md): chat sessions and jobs, Mozart, feedback, permissions, files, menus and the rest.
 - [Slack](docs/slack.md): the Slack bridge, step by step.
+- [MCP](docs/mcp.md): connecting an outside Claude to Harmonia's MCP endpoint, through a tunnel.
 - [The Mac app](docs/mac-app.md): `Harmonia.app`, updates over the air, notifications, coming from Team Chat or the Teams bridge.
 - [Windows](docs/windows.md): the Windows server.
 - [Releases](docs/releases.md): versions and how a push to `main` becomes a release.

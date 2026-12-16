@@ -203,6 +203,39 @@ function maybeInstall() {
 /** Exit code that tells the app shell (macapp/main.swift) to quit and open itself again: the new build. */
 export const RELAUNCH_EXIT = 75;
 
+// ---------- Restarting for settings ----------
+// Settings that need a restart (the settings page) restart the same build the way an update does: RELAUNCH_EXIT, and
+// the app shell opens Harmonia again. Unlike "Restart to update" it never cuts anyone off: it waits until no teammate
+// and no job is working.
+
+/** Why this run can't restart itself, if it can't: only the app shell can open Harmonia again. */
+export function cantRestart(): string | undefined {
+  if (!build) return COMPILED ? "This build has no build.json." : "Harmonia is running from source here: stop it and start it again.";
+  if (WIN && !existsSync(join(APP, "Harmonia.exe"))) return "This is the bare server, without the Harmonia window to start it again: stop it and start it again.";
+}
+let restartAsked = false;
+let restartTimer: ReturnType<typeof setInterval> | undefined;
+export const restartPending = () => restartAsked;
+/** "Restart now": right away when nobody is working, else as soon as nobody is. An error message if it can't. */
+export function restartWhenIdle(): string | undefined {
+  const why = cantRestart();
+  if (why) return why;
+  restartAsked = true;
+  restartTimer ??= setInterval(maybeRestart, 5_000);
+  maybeRestart();
+}
+function maybeRestart() {
+  if (!restartAsked || busyCount() > 0 || status.state === "installing") return;
+  restartAsked = false;
+  log("restarting for settings");
+  try {
+    beforeRestart();
+  } catch (e) {
+    log(`saving running work failed: ${(e as Error).message}`);
+  }
+  setTimeout(() => process.exit(RELAUNCH_EXIT), 300);
+}
+
 /**
  * Swaps the build while this one still runs (macOS keeps a running app going when its files are moved), then exits
  * with RELAUNCH_EXIT. The app shell quits and reopens itself through LaunchServices. Nothing can outlive the app to do
@@ -291,6 +324,8 @@ function cleanOld() {
     for (const f of readdirSync(APP)) if (f.endsWith(".old")) rmSync(join(APP, f), { force: true });
   } catch {}
 }
+/** The certificate macapp/signing-identity.sh makes in the login keychain. */
+const SIGNING_IDENTITY = "Harmonia Local Signing";
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 // ---------- Releases ----------
@@ -380,9 +415,12 @@ async function getRelease(rel?: Release) {
     const got: Build = JSON.parse(readFileSync(WIN ? join(next, "build.json") : join(next, "Contents", "Resources", "build.json"), "utf8"));
     if (got.version !== v) throw new Error(`the download is version ${got.version}, not ${v}`);
     if (!WIN) {
-      // Files the app downloads itself aren't quarantined; clear it anyway, then sign the whole app again (ad hoc).
+      // Files the app downloads itself aren't quarantined; clear it anyway, then sign the whole app again. With the
+      // certificate macapp/build.sh --install made, the signature is the same on every update and macOS keeps the app's
+      // permissions; ad hoc is a new identity each time, so they'd be asked again.
       await sh(["xattr", "-dr", "com.apple.quarantine", next]).catch(() => {});
-      await sh(["codesign", "--force", "--deep", "--sign", "-", next]);
+      const known = await sh(["security", "find-certificate", "-c", SIGNING_IDENTITY]).then(() => true, () => false);
+      await sh(["codesign", "--force", "--deep", "--sign", known ? SIGNING_IDENTITY : "-", next]);
     }
     log(`downloaded ${rel.tag_name}`);
     set({ state: "ready", detail: undefined });
