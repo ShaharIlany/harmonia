@@ -14,10 +14,12 @@ export type TunnelState = {
 };
 
 export const INSTALL_HINT = "brew install cloudflared";
-/** How long a start gets, from cloudflared's first line until its address answers. cloudflared names the address at once,
+/** How long one try gets, from cloudflared's first line until its address answers. cloudflared names the address at once,
  * but Cloudflare publishes the name in DNS a minute or more later (sometimes much more); a client that tries the address
  * before that gets Cloudflare's 502 or 530 page. */
-const START_TIMEOUT = 240_000;
+const START_TIMEOUT = 90_000;
+/** Some quick tunnels are never published at all; a new one usually is. */
+const TRIES = 3;
 // A quick tunnel's name is words joined by hyphens (seasonal-deck-organisms-sf). The hyphen keeps out the service's own
 // address, which cloudflared names when it can't get a tunnel (https://api.trycloudflare.com/tunnel).
 const URL_RE = /https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com(?![\w./-])/;
@@ -66,7 +68,7 @@ export class Tunnel {
   }
 
   /** Starts the tunnel; an error if it can't. Its address comes later, as a change of state. */
-  start(): string | undefined {
+  start(attempt = 1): string | undefined {
     if (this.child) return;
     const bin = findCloudflared();
     if (!bin) return `cloudflared isn't installed. Install it with: ${INSTALL_HINT}`;
@@ -85,7 +87,8 @@ export class Tunnel {
     const timer = setTimeout(() => {
       if (this.child !== child || this.view.state !== "starting") return;
       this.stopChild();
-      this.set({ state: "failed", detail: `The tunnel's address wasn't live after ${START_TIMEOUT / 1000} seconds; stop it and start it again.${lastLine(log)}` });
+      if (attempt < TRIES) return void this.start(attempt + 1); // a new address
+      this.set({ state: "failed", detail: `The tunnel's address wasn't live after ${TRIES} tries of ${START_TIMEOUT / 1000} seconds; start it again.${lastLine(log)}` });
     }, START_TIMEOUT);
     // cloudflared logs to stderr; read both in case that changes.
     const read = async (stream: ReadableStream<Uint8Array>) => {
