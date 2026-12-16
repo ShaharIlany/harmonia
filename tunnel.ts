@@ -14,8 +14,10 @@ export type TunnelState = {
 };
 
 export const INSTALL_HINT = "brew install cloudflared";
-/** How long cloudflared gets to say its address. */
-const START_TIMEOUT = 45_000;
+/** How long a start gets, from cloudflared's first line until its address answers. cloudflared names the address at once,
+ * but Cloudflare publishes the name in DNS a minute or more later (sometimes much more); a client that tries the address
+ * before that gets Cloudflare's 502 or 530 page. */
+const START_TIMEOUT = 240_000;
 // A quick tunnel's name is words joined by hyphens (seasonal-deck-organisms-sf). The hyphen keeps out the service's own
 // address, which cloudflared names when it can't get a tunnel (https://api.trycloudflare.com/tunnel).
 const URL_RE = /https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com(?![\w./-])/;
@@ -35,13 +37,24 @@ function findCloudflared(): string | undefined {
   return Bun.which("cloudflared") ?? ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"].find((p) => existsSync(p));
 }
 
+/** Whether a public resolver already knows the name. DNS over HTTPS, not this computer's resolver: that one remembers an
+ * answer of "no such name" and would keep saying it after Cloudflare has published the name. */
+async function published(host: string): Promise<boolean> {
+  try {
+    const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${host}&type=A`, { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(5000) });
+    return ((await r.json()) as { Status?: number }).Status === 0;
+  } catch {
+    return false;
+  }
+}
+
 export class Tunnel {
   private child?: Subprocess;
   private listener?: Server<undefined>;
   private view: TunnelState = { state: "off", installed: false };
 
   /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else. */
-  constructor(private mcp: (req: Request) => Promise<Response>, private emit: (t: TunnelState) => void) {}
+  constructor(private mcp: (req: Request) => Promise<Response>, private emit: (t: TunnelState) => void, private isPublished: (host: string) => Promise<boolean> = published) {}
 
   status(): TunnelState {
     return { ...this.view, installed: !!findCloudflared() };
@@ -68,10 +81,11 @@ export class Tunnel {
     this.child = child;
     this.set({ state: "starting" });
     let log = "";
+    let said = false;
     const timer = setTimeout(() => {
       if (this.child !== child || this.view.state !== "starting") return;
       this.stopChild();
-      this.set({ state: "failed", detail: `cloudflared gave no address in ${START_TIMEOUT / 1000} seconds.${lastLine(log)}` });
+      this.set({ state: "failed", detail: `The tunnel's address wasn't live after ${START_TIMEOUT / 1000} seconds; stop it and start it again.${lastLine(log)}` });
     }, START_TIMEOUT);
     // cloudflared logs to stderr; read both in case that changes.
     const read = async (stream: ReadableStream<Uint8Array>) => {
@@ -79,9 +93,9 @@ export class Tunnel {
       for await (const chunk of stream) {
         log = (log + dec.decode(chunk)).slice(-4000);
         const url = log.match(URL_RE)?.[0];
-        if (url && this.child === child && this.view.state === "starting") {
-          clearTimeout(timer);
-          this.set({ state: "on", url, mcpUrl: `${url}/mcp` });
+        if (url && this.child === child && this.view.state === "starting" && !said) {
+          said = true; // "on" waits for the name to answer
+          void this.whenLive(child, url, timer);
         }
       }
     };
@@ -93,6 +107,19 @@ export class Tunnel {
       this.stopChild();
       this.set({ state: "failed", detail: `cloudflared stopped (exit ${code}).${lastLine(log)}` });
     });
+  }
+
+  /** Moves to "on" once the address resolves, so the address that's shown is one a client can reach. */
+  private async whenLive(child: Subprocess, url: string, timer: ReturnType<typeof setTimeout>) {
+    const host = new URL(url).hostname;
+    while (this.child === child && this.view.state === "starting") {
+      if (await this.isPublished(host)) {
+        if (this.child !== child || this.view.state !== "starting") return;
+        clearTimeout(timer);
+        return this.set({ state: "on", url, mcpUrl: `${url}/mcp` });
+      }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
   }
 
   stop() {
