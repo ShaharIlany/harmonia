@@ -118,6 +118,36 @@ test("create_channel and archive_channel, and nothing posts in an archived chann
   expect((await call(token, "read_channel", { channel: "nowhere" })).isError).toBe(true);
 });
 
+test("a channel made through MCP works only in a folder Harmonia already uses", async () => {
+  const { token } = await addSender({ name: "Folders" });
+  const home = await call(token, "create_channel", { name: "home", folder: tmp });
+  expect(home.isError).toBe(true);
+  expect(home.content[0].text).toContain("default folder");
+  expect((await call(token, "create_channel", { name: "root", folder: "/" })).isError).toBe(true);
+  expect((await channelsNow()).some((c) => c.name === "home" || c.name === "root")).toBe(false);
+  const general = (await channelsNow()).find((c) => c.name === "general");
+  const listed = JSON.parse((await call(token, "list_channels", {})).content[0].text);
+  expect(listed.find((c: any) => c.name === "#general").folder).toBe(general.cwd);
+  const same = await call(token, "create_channel", { name: "same folder", folder: `${general.cwd}/.` });
+  expect(same.isError).toBeUndefined();
+  expect((await channelsNow()).find((c) => c.name === "same-folder").cwd).toBe(general.cwd);
+});
+
+test("DMs with teammates are out of every tool's reach", async () => {
+  const dm = (await (await fetch(`${base}/api/dms/elliot`, { method: "POST", headers: page(), body: "{}" })).json()) as any;
+  expect(dm.dm).toBe("elliot");
+  const { token } = await addSender({ name: "No DMs" });
+  const listed = JSON.parse((await call(token, "list_channels", { include_archived: true })).content[0].text);
+  expect(listed.some((c: any) => c.id === dm.id)).toBe(false);
+  for (const ref of [dm.id, dm.name]) {
+    expect((await call(token, "read_channel", { channel: ref })).isError).toBe(true);
+    expect((await call(token, "send_message", { channel: ref, text: "hi" })).isError).toBe(true);
+    expect((await call(token, "archive_channel", { channel: ref })).isError).toBe(true);
+  }
+  const msgs = (await (await fetch(`${base}/api/channels/${dm.id}/messages`, { headers: page() })).json()) as any[];
+  expect(msgs.some((m) => m.text === "hi")).toBe(false);
+});
+
 test("a new token locks the old one out, and a deleted sender's token stops working", async () => {
   const made = await addSender({ name: "Rotated" });
   const again = await (await fetch(`${base}/api/senders/${made.sender.id}/token`, { method: "POST", headers: page(), body: "{}" })).json() as any;
@@ -132,6 +162,10 @@ test("through a tunnel, only /mcp answers", async () => {
   expect((await fetch(`${base}/api/state`, { headers: tunnel })).status).toBe(403);
   expect((await fetch(`${base}/api/senders`, { method: "POST", headers: tunnel, body: JSON.stringify({ name: "x" }) })).status).toBe(403);
   expect((await fetch(`${base}/`, { headers: { "cf-connecting-ip": "203.0.113.9" } })).status).toBe(403);
+  // The live feed of every channel: a forged Origin doesn't get it through a tunnel either.
+  const ws = { ...tunnel, Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13" };
+  expect((await fetch(`${base}/ws`, { headers: ws })).status).toBe(403);
+  expect((await fetch(`${base}/ws`, { headers: { ...ws, "x-forwarded-for": "", "cf-connecting-ip": "203.0.113.9" } })).status).toBe(403);
   const { token } = await addSender({ name: "Tunnelled" });
   const res = await fetch(`${base}/mcp`, {
     method: "POST",

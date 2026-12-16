@@ -106,7 +106,11 @@ export function deleteSender(id: string): boolean {
 export function senderForToken(token: string): Sender | undefined {
   if (!token) return;
   const h = Buffer.from(hash(token), "hex");
-  const s = senders.find((x) => timingSafeEqual(Buffer.from(x.tokenHash, "hex"), h));
+  // A hand-edited or cut-off hash would make timingSafeEqual throw, and fail every sender's request: skip it.
+  const s = senders.find((x) => {
+    const b = Buffer.from(typeof x.tokenHash === "string" ? x.tokenHash : "", "hex");
+    return b.length === h.length && timingSafeEqual(b, h);
+  });
   if (s && (!s.lastUsedAt || Date.now() - s.lastUsedAt > 60_000)) {
     s.lastUsedAt = Date.now();
     save();

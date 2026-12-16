@@ -17,20 +17,24 @@ its token away; what it posted stays.
 A sender's message shows its name and logo, and otherwise works like one you
 typed: `@Name` (or `Name, …` at the start) wakes that teammate, and anything
 else goes to the channel's Mozart. The teammates read it as
-`Claude Duet (an app posting for <you>)`. In a channel linked to Slack it goes
+`Claude Duet (an app posting for <you>)`, and never take it for your OK to
+commit, push, send or deploy. In a channel linked to Slack it goes
 out under your name, starting with the sender's.
 
 ## Tools
 
-- `list_channels`: the channels (archived ones with `include_archived`).
+- `list_channels`: the channels and their working folders (archived ones with
+  `include_archived`).
 - `read_channel`: a channel's latest messages (30, up to 200), one per line.
 - `send_message`: posts `text` in a channel as the sender.
-- `create_channel`: a new channel, in a working folder on Harmonia's computer
-  (the default working folder if none is given).
+- `create_channel`: a new channel, working in Harmonia's default working
+  folder or in a folder another channel already works in. Any other folder
+  is refused: a channel for a new folder is made in Harmonia.
 - `archive_channel`: archives a channel; refused while someone works there.
 
 A channel is named by its id (from `list_channels`) or its name, with or
-without `#`.
+without `#`. Your DMs with teammates are out of reach: no tool lists, reads,
+posts in or archives them.
 
 ## Through a tunnel
 
@@ -40,7 +44,9 @@ status. Harmonia starts a Cloudflare quick tunnel (`cloudflared tunnel --url
 http://127.0.0.1:4747`); when it says **Tunnel on**, click it to copy the MCP
 address (`https://<random-name>.trycloudflare.com/mcp`) or to stop the tunnel.
 The address changes every time the tunnel starts, and the tunnel stops when
-Harmonia quits. It needs cloudflared (`brew install cloudflared`); without it,
+Harmonia quits (or crashes). cloudflared forwards to a port of its own that
+answers only `/mcp`, so the page, its API and its live feed can't be reached
+through it. It needs cloudflared (`brew install cloudflared`); without it,
 the button shows that command.
 
 You can also run a tunnel yourself, in front of port 4747:
@@ -69,7 +75,7 @@ claude mcp add --transport http harmonia https://<your-tunnel>/mcp \
 A request without a valid token gets `401`. Only `/mcp` answers through a
 tunnel: a request that a tunnel or proxy forwarded (it carries
 `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP` or `X-Real-IP`, which
-cloudflared and ngrok add) gets `403` anywhere else, since the page and its API
+cloudflared and ngrok add) gets `403` anywhere else (the live feed, `/ws`, too), since the page and its API
 trust that their caller is on this computer. A tunnel set up to strip those
 headers would open the whole API, so don't. Anyone with a sender's token can post as you and
 make or archive channels, so keep it like a password and revoke it (**New

@@ -142,6 +142,7 @@ const mcpDeps = {
   create: newChannel,
   archive: (ch: Channel) => setStatus(ch, "archived"),
   defaultCwd: DEFAULT_CWD,
+  used: noteActivity,
 };
 
 if (!channels.size) createChannel("general", DEFAULT_CWD);
@@ -151,7 +152,7 @@ dropUnsent(messages);
 process.on("uncaughtException", (e) => console.error("Uncaught exception:", e instanceof Error ? e.stack ?? e : e));
 process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e instanceof Error ? e.stack ?? e : e));
 // The sidebar's tunnel (tunnel.ts) ends with the server, so no cloudflared is left serving a port nobody listens on.
-const tunnel = new Tunnel(PORT, (t) => broadcast({ type: "tunnel", tunnel: t }));
+const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }));
 process.on("exit", () => tunnel.stopChild());
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.stopChild(), process.exit(0)));
 
@@ -292,20 +293,19 @@ Bun.serve({
     }
     const p = url.pathname;
 
+    // The MCP endpoint (mcp.ts), reached through a tunnel: not this page's Host or Origin, so a sender's bearer token
+    // is what lets a request in. The sidebar's tunnel has a listener of its own (tunnel.ts); this one is for a tunnel
+    // you run yourself in front of this port.
+    if (p === "/mcp") return handleMcp(req, mcpDeps);
+    // Everything else, the WebSocket too, trusts that its caller is on this computer (an Origin header is easy to forge
+    // outside a browser). A tunnel or proxy (cloudflared, ngrok) says it forwarded the request: through one, only /mcp
+    // answers.
+    if (PROXIED.some((h) => req.headers.has(h))) return new Response("Only /mcp is reachable through a tunnel.", { status: 403 });
+
     if (p === "/ws") {
       if (!ORIGINS.has(req.headers.get("origin") ?? "")) return new Response("forbidden", { status: 403 });
       return server.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
     }
-
-    // The MCP endpoint (mcp.ts), reached through a tunnel: not this page's Host or Origin, so a sender's bearer token
-    // is what lets a request in.
-    if (p === "/mcp") {
-      noteActivity();
-      return handleMcp(req, mcpDeps);
-    }
-    // Everything else trusts that its caller is on this computer (an Origin header is easy to forge outside a browser).
-    // A tunnel or proxy (cloudflared, ngrok) says it forwarded the request: through one, only /mcp answers.
-    if (PROXIED.some((h) => req.headers.has(h))) return new Response("Only /mcp is reachable through a tunnel.", { status: 403 });
 
     // A chat session's job tools (job-tools.ts) call back here, with a token that's only good for that turn.
     const turn = p.match(/^\/api\/turn\/([0-9a-f-]{36})\/(start_job|check_jobs|read_job|stop_job|request_tool)$/);

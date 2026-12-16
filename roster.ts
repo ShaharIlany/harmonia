@@ -53,6 +53,10 @@ export const USER_NAME = setting("USER") ?? login.charAt(0).toUpperCase() + logi
 
 export const teammate = (id: string) => ROSTER.find((t) => t.id === id);
 export const nameOf = (author: string) => (author === "user" ? USER_NAME : teammate(author)?.name ?? author);
+/** Who wrote a message, as the teammates and Mozart read it. A sender (senders.ts) posts for you from another app: it's
+ * named, so nobody takes its words for yours (or for your OK). */
+export const writerOf = (m: { author: string; meta?: { sender?: { name: string } } }) =>
+  m.meta?.sender ? `${m.meta.sender.name} (an app posting for ${USER_NAME})` : nameOf(m.author);
 
 /** Applies a settings edit; returns an error message, or undefined when saved. */
 export function updateTeammate(id: string, patch: Partial<Omit<Teammate, "id">>): string | undefined {

@@ -1,8 +1,9 @@
-// A Cloudflare quick tunnel to this server, started and stopped from the sidebar, so an outside Claude can reach /mcp
-// (mcp.ts) without setting one up by hand. It runs the cloudflared program; nothing is added to Harmonia for it. Every
-// request it forwards carries Cf-Connecting-IP and X-Forwarded-For, so it reaches only /mcp (PROXIED in server.ts).
+// A Cloudflare quick tunnel, started and stopped from the sidebar, so an outside Claude can reach /mcp (mcp.ts) without
+// setting one up by hand. It runs the cloudflared program; nothing is added to Harmonia for it. cloudflared doesn't
+// forward to Harmonia's own port: it gets a listener of its own, on a port of its own, that answers /mcp and nothing
+// else, so the page, its API and its WebSocket can't be reached through the tunnel at all.
 import { existsSync } from "node:fs";
-import type { Subprocess } from "bun";
+import type { Server, Subprocess } from "bun";
 
 export type TunnelState = {
   state: "off" | "starting" | "on" | "failed";
@@ -15,7 +16,19 @@ export type TunnelState = {
 export const INSTALL_HINT = "brew install cloudflared";
 /** How long cloudflared gets to say its address. */
 const START_TIMEOUT = 45_000;
-const URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+// A quick tunnel's name is words joined by hyphens (seasonal-deck-organisms-sf). The hyphen keeps out the service's own
+// address, which cloudflared names when it can't get a tunnel (https://api.trycloudflare.com/tunnel).
+const URL_RE = /https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com(?![\w./-])/;
+// cloudflared runs under this shell, which ends it when its stdin closes. The server holds the other end, so cloudflared
+// goes with the server even when the server is killed or crashes and no exit handler runs. Closing stdin is also how
+// the tunnel is stopped. (Windows has no sh: there cloudflared runs on its own, and a crash can leave it behind.)
+// A job put in the background gets /dev/null as its stdin, so the watcher reads the server's pipe through fd 3.
+const TIED = `exec 3<&0
+"$@" </dev/null 3<&- & c=$!
+{ cat <&3 >/dev/null; kill $c 2>/dev/null; } &
+exec 3<&-
+trap 'kill $c 2>/dev/null' TERM INT
+wait $c; s=$?; wait $c 2>/dev/null; exit $s`;
 
 /** The cloudflared program: on the PATH, or where Homebrew puts it (an app started from the Finder has a short PATH). */
 function findCloudflared(): string | undefined {
@@ -24,9 +37,11 @@ function findCloudflared(): string | undefined {
 
 export class Tunnel {
   private child?: Subprocess;
+  private listener?: Server<undefined>;
   private view: TunnelState = { state: "off", installed: false };
 
-  constructor(private port: number, private emit: (t: TunnelState) => void) {}
+  /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else. */
+  constructor(private mcp: (req: Request) => Promise<Response>, private emit: (t: TunnelState) => void) {}
 
   status(): TunnelState {
     return { ...this.view, installed: !!findCloudflared() };
@@ -42,8 +57,14 @@ export class Tunnel {
     if (this.child) return;
     const bin = findCloudflared();
     if (!bin) return `cloudflared isn't installed. Install it with: ${INSTALL_HINT}`;
-    // 127.0.0.1, not localhost: the server listens on IPv4 only, and localhost can resolve to ::1 first.
-    const child = Bun.spawn([bin, "tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${this.port}`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const mcp = this.mcp;
+    this.listener = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) => (new URL(req.url).pathname === "/mcp" ? mcp(req) : new Response("Only /mcp is reachable through the tunnel.", { status: 404 })),
+    });
+    const cmd = [bin, "tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${this.listener.port}`];
+    const child = Bun.spawn(process.platform === "win32" ? cmd : ["/bin/sh", "-c", TIED, "sh", ...cmd], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     this.child = child;
     this.set({ state: "starting" });
     let log = "";
@@ -69,7 +90,7 @@ export class Tunnel {
     void child.exited.then((code) => {
       clearTimeout(timer);
       if (this.child !== child) return; // stopped on purpose
-      this.child = undefined;
+      this.stopChild();
       this.set({ state: "failed", detail: `cloudflared stopped (exit ${code}).${lastLine(log)}` });
     });
   }
@@ -79,11 +100,18 @@ export class Tunnel {
     this.set({ state: "off" });
   }
 
-  /** Ends cloudflared without a state change: for the server's own exit. */
+  /** Ends cloudflared and its listener without a state change: for the server's own exit. */
   stopChild() {
     const c = this.child;
     this.child = undefined;
-    c?.kill();
+    if (c) {
+      try {
+        (c.stdin as import("bun").FileSink).end(); // the shell ends cloudflared (TIED)
+      } catch {}
+      c.kill();
+    }
+    this.listener?.stop(true);
+    this.listener = undefined;
   }
 }
 

@@ -5,8 +5,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { existsSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { line } from "./lines";
-import { nameOf } from "./roster";
 import { senderForToken, type Sender } from "./senders";
 import { channels, messages, type Channel } from "./store";
 
@@ -16,18 +16,23 @@ export type McpDeps = {
   create: (name: string, cwd: string) => Channel;
   archive: (ch: Channel) => string | undefined;
   defaultCwd: string;
+  /** A sender got in: Harmonia is in use, so an update waits. */
+  used: () => void;
 };
 
-/** A channel by id, or by name (with or without #). By name, a channel that isn't archived wins. */
+// DMs are between you and one teammate: no sender sees or writes in them.
+const reachable = () => [...channels.values()].filter((c) => !c.dm);
+
+/** A channel by id, or by name (with or without #). By name, a channel that isn't archived wins. Never a DM. */
 function findChannel(ref: string): Channel | undefined {
   const name = ref.trim().replace(/^#/, "").toLowerCase();
-  const all = [...channels.values()];
-  return channels.get(ref.trim()) ?? all.find((c) => c.name === name && c.status !== "archived") ?? all.find((c) => c.name === name);
+  const all = reachable();
+  return all.find((c) => c.id === ref.trim()) ?? all.find((c) => c.name === name && c.status !== "archived") ?? all.find((c) => c.name === name);
 }
 
 const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], ...(isError && { isError }) });
 const noChannel = (ref: string) => text(`No channel "${ref}". list_channels shows them.`, true);
-const label = (c: Channel) => (c.dm ? `DM with ${nameOf(c.dm)}` : `#${c.name}`);
+const label = (c: Channel) => `#${c.name}`;
 
 function server(sender: Sender, deps: McpDeps): McpServer {
   const s = new McpServer({ name: "harmonia", version: "1.0.0" });
@@ -35,17 +40,17 @@ function server(sender: Sender, deps: McpDeps): McpServer {
   s.registerTool(
     "list_channels",
     {
-      description: "Lists Harmonia's channels: id, name, status and when the last message was written.",
+      description: "Lists Harmonia's channels (not your DMs with teammates): id, name, status, working folder and when the last message was written.",
       inputSchema: { include_archived: z.boolean().optional().describe("Also list archived channels. Default false.") },
       annotations: { readOnlyHint: true },
     },
     async ({ include_archived }) => {
-      const list = [...channels.values()]
+      const list = reachable()
         .filter((c) => include_archived || c.status !== "archived")
         .sort((a, b) => a.createdAt - b.createdAt)
         .map((c) => {
           const last = (messages.get(c.id) ?? []).at(-1);
-          return { id: c.id, name: label(c), status: c.status ?? "active", lastMessageAt: last ? new Date(last.ts).toISOString() : null };
+          return { id: c.id, name: label(c), status: c.status ?? "active", folder: c.cwd, lastMessageAt: last ? new Date(last.ts).toISOString() : null };
         });
       return text(JSON.stringify(list, null, 1));
     },
@@ -88,14 +93,17 @@ function server(sender: Sender, deps: McpDeps): McpServer {
   s.registerTool(
     "create_channel",
     {
-      description: "Makes a new channel. The teammates' jobs in it work in its folder.",
+      description: "Makes a new channel. The teammates' jobs in it work in its folder: Harmonia's default working folder, or one an existing channel already works in.",
       inputSchema: {
         name: z.string().min(1).max(80).describe("The channel's name."),
-        folder: z.string().optional().describe("The working folder, an absolute path on Harmonia's computer. Default: Harmonia's default working folder."),
+        folder: z.string().optional().describe("The working folder: Harmonia's default one (the default) or another channel's (list_channels shows them)."),
       },
     },
     async ({ name, folder }) => {
-      const cwd = folder?.trim() || deps.defaultCwd;
+      const cwd = folder?.trim() ? resolve(folder.trim()) : deps.defaultCwd;
+      // The teammates' jobs work in this folder, so a sender only gets the folders you already gave them.
+      const allowed = new Set([deps.defaultCwd, ...reachable().map((c) => c.cwd)].map((f) => resolve(f)));
+      if (!allowed.has(cwd)) return text(`A channel made here can only work in Harmonia's default folder (${deps.defaultCwd}) or in a folder another channel works in. Make it in Harmonia to use ${cwd}.`, true);
       if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return text(`No such folder: ${cwd}`, true);
       const ch = deps.create(name.trim(), cwd);
       return text(`Made #${ch.name} (channel id ${ch.id}), working in ${cwd}.`);
@@ -129,6 +137,7 @@ export async function handleMcp(req: Request, deps: McpDeps): Promise<Response> 
       { jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: send a Harmonia sender's token as Authorization: Bearer <token>." }, id: null },
       { status: 401, headers: { "www-authenticate": 'Bearer realm="harmonia"' } },
     );
+  deps.used();
   // Nothing is ever sent unasked and there are no sessions, so there's no stream to open (GET) or session to end (DELETE).
   if (req.method !== "POST") return new Response("Harmonia's MCP endpoint takes POST only.", { status: 405, headers: { allow: "POST" } });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
