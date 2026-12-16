@@ -34,6 +34,7 @@ import { readTranscript, sessionFile, subagentFile, subagents } from "./transcri
 import { readSettings, saveSettings, setupChecks } from "./setup";
 import { handleMcp } from "./mcp";
 import { createSender, deleteSender, listSenders, regenerateToken, senderLogo, updateSender, type SenderView } from "./senders";
+import { Tunnel, type TunnelState } from "./tunnel";
 import { INLINE_IMAGE, MAX_FILE, attachmentPath, dropUnsent, fileSize, findAttachment, saveAttachment, stage, takeStaged } from "./attachments";
 
 const PORT = Number(process.env.PORT ?? 4747);
@@ -71,7 +72,7 @@ const PROXIED = ["x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connect
 
 const sockets = new Set<ServerWebSocket<unknown>>();
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
-const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "senders"; senders: SenderView[] } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
+const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "senders"; senders: SenderView[] } | { type: "tunnel"; tunnel: TunnelState } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
   const data = JSON.stringify(e);
   for (const s of sockets) s.send(data);
   if ("channelId" in e || e.type === "channel") toSlack?.(e as Event); // "channel": its status and task, in Slack's topic
@@ -149,7 +150,10 @@ dropUnsent(messages);
 // A bug in a timer or promise chain is logged, not fatal: the server and everyone's chats keep running.
 process.on("uncaughtException", (e) => console.error("Uncaught exception:", e instanceof Error ? e.stack ?? e : e));
 process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e instanceof Error ? e.stack ?? e : e));
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), process.exit(0)));
+// The sidebar's tunnel (tunnel.ts) ends with the server, so no cloudflared is left serving a port nobody listens on.
+const tunnel = new Tunnel(PORT, (t) => broadcast({ type: "tunnel", tunnel: t }));
+process.on("exit", () => tunnel.stopChild());
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.stopChild(), process.exit(0)));
 
 // Over-the-air updates (updates.ts). "Restart to update" restarts now: whatever is working is written down first and
 // picked up again by the next build. An automatic install waits until no teammate or job is working.
@@ -194,6 +198,7 @@ const state = () => ({
   slack: slack.status(),
   slackLinks: slack.linkViews(),
   senders: listSenders(),
+  tunnel: tunnel.status(),
   defaultCwd: DEFAULT_CWD,
   stub: !!setting("STUB"),
   channels: allChannels(),
@@ -411,6 +416,14 @@ Bun.serve({
         broadcast({ type: "senders", senders: listSenders() });
         return json(r);
       }
+
+      // ----- The tunnel (tunnel.ts) for /mcp. Like all of /api, never reachable through the tunnel itself (PROXIED). -----
+      if (p === "/api/tunnel" && !post) return json(tunnel.status());
+      if (p === "/api/tunnel/start" && post) {
+        const err = tunnel.start();
+        return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
+      }
+      if (p === "/api/tunnel/stop" && post) return (tunnel.stop(), json(tunnel.status()));
 
       // ----- Slack -----
       const slackState = () => ({ slack: slack.status(), links: slack.linkViews() });

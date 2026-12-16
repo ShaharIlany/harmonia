@@ -1609,6 +1609,43 @@
     window.SlackPage.render();
   }
   $("slack-status").addEventListener("click", openSlack);
+
+  // The tunnel (tunnel.ts) that lets an app elsewhere reach /mcp. Off, a click starts it; otherwise a click shows its menu.
+  function renderTunnelStatus() {
+    const el = $("tunnel-status");
+    const t = S.tunnel || { state: "off", installed: false };
+    const [cls, text] = { on: ["ok", "Tunnel on"], starting: ["wait", "Tunnel starting…"], failed: ["bad", "Tunnel failed"] }[t.state] || ["off", "Tunnel off"];
+    el.className = `bridge-status ${cls}`;
+    el.title =
+      t.state === "on" ? `MCP address: ${t.mcpUrl}\nClick to copy it or stop the tunnel.`
+      : t.state === "failed" ? `${t.detail || "The tunnel stopped."}\nClick to try again.`
+      : t.state === "starting" ? "Waiting for cloudflared's address…"
+      : t.installed ? "Open a tunnel so an app elsewhere can reach Harmonia's MCP endpoint (cloudflared)."
+      : "A tunnel needs cloudflared. Install it with: brew install cloudflared";
+    el.innerHTML = `<span class="dot ${cls}" aria-hidden="true"></span><span class="ts-text">${esc(text)}</span>`;
+  }
+  const startTunnel = () => api("/api/tunnel/start", {}).then((t) => ((S.tunnel = t), renderTunnelStatus()), (err) => toast(err.message));
+  const stopTunnel = () => api("/api/tunnel/stop", {}).then((t) => ((S.tunnel = t), renderTunnelStatus()), (err) => toast(err.message));
+  $("tunnel-status").addEventListener("click", (e) => {
+    const t = S.tunnel || { state: "off", installed: false };
+    const b = e.currentTarget;
+    const at = { x: b.getBoundingClientRect().left, y: b.getBoundingClientRect().top - 4 };
+    if (!t.installed && t.state !== "on" && t.state !== "starting")
+      return openMenu([{ info: "A tunnel needs cloudflared. Install it in Terminal, then click again:" }, { label: "Copy “brew install cloudflared”", icon: "copy", run: () => copy("brew install cloudflared", "Command") }], at, b);
+    if (t.state === "off") return startTunnel();
+    openMenu(
+      [
+        t.state === "on" && { info: t.mcpUrl },
+        t.state === "on" && { label: "Copy the MCP address", icon: "copy", run: () => copy(t.mcpUrl, "MCP address") },
+        t.state === "starting" && { info: "Waiting for cloudflared's address…" },
+        t.state === "failed" && { info: t.detail || "The tunnel stopped." },
+        t.state === "failed" && { label: "Try again", icon: "refresh", run: startTunnel },
+        t.state !== "failed" && { label: "Stop the tunnel", icon: "stop", danger: true, run: stopTunnel },
+      ],
+      at,
+      b,
+    );
+  });
   async function openSetup() {
     if (!(await canLeave())) return;
     showView("setup");
@@ -2013,6 +2050,9 @@
       renderSessions();
       renderSidebar();
       if (S.view !== "channel") window.AgentPage.refreshSession?.();
+    } else if (e.type === "tunnel") {
+      S.tunnel = e.tunnel;
+      renderTunnelStatus();
     } else if (e.type === "senders") {
       S.senders = e.senders;
       if (S.view === "channel" && S.current) renderMessages();
@@ -2076,6 +2116,8 @@
     setSlack(st.slack, st.slackLinks);
     S.senders = st.senders || [];
     renderSlackStatus();
+    S.tunnel = st.tunnel;
+    renderTunnelStatus();
     S.activity = {};
     for (const [cid, list] of Object.entries(st.activity)) S.activity[cid] = Object.fromEntries(list.map((a) => [a.agentId, a.status]));
     $("stub-badge").hidden = !st.stub;

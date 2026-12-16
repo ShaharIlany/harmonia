@@ -13,7 +13,7 @@ Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Ell
 - `agents.ts` reads and writes `~/.claude/agents/<id>.md` and `~/.claude/agent-memory/<id>/`.
 - `paths.ts` data folder, `settings.json`, embedded-file detection. `env.ts` reads `HARMONIA_*` (or the old `TEAM_CHAT_*`).
 - `slack.ts` the Slack bridge. Sections: Setup · Teammates as Slack members · DMs with a teammate · Slack → Harmonia · Reactions and ⚠️ feedback · Buttons and boxes · Commands · A channel's project · Harmonia's channels in Slack · Harmonia → Slack · Helpers · Tokens (Keychain). `slack-socket.ts` Socket Mode and the Web API, no SDK. `slack-marks.ts` status and task in a Slack channel's topic.
-- `mcp.ts` the MCP endpoint (`/mcp`, Streamable HTTP) for outside apps; `senders.ts` those apps (name, logo, hashed bearer token, `senders.json`). Through a tunnel only `/mcp` answers (`PROXIED`, `server.ts`).
+- `mcp.ts` the MCP endpoint (`/mcp`, Streamable HTTP) for outside apps; `senders.ts` those apps (name, logo, hashed bearer token, `senders.json`). Through a tunnel only `/mcp` answers (`PROXIED`, `server.ts`). `tunnel.ts` the sidebar's cloudflared quick tunnel (`/api/tunnel`).
 - `candidate.ts` runs a pull request or branch as a second Harmonia (see below).
 - `sandbox.ts` macOS sandbox profile. `voice.ts` voice notes to text. `updates.ts` over-the-air updates.
 - `public/` the UI (`app.js`, `agent-page.js`, `slack-page.js`, `markdown.js`, `style.css`). `agents/` starter teammates. `docs/` brand and screenshots.

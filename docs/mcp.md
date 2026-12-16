@@ -35,7 +35,15 @@ without `#`.
 ## Through a tunnel
 
 Harmonia listens only on this computer (127.0.0.1). To reach it from elsewhere,
-put a tunnel in front of port 4747, for example:
+click **Tunnel off** at the bottom left of the sidebar, next to the Slack
+status. Harmonia starts a Cloudflare quick tunnel (`cloudflared tunnel --url
+http://127.0.0.1:4747`); when it says **Tunnel on**, click it to copy the MCP
+address (`https://<random-name>.trycloudflare.com/mcp`) or to stop the tunnel.
+The address changes every time the tunnel starts, and the tunnel stops when
+Harmonia quits. It needs cloudflared (`brew install cloudflared`); without it,
+the button shows that command.
+
+You can also run a tunnel yourself, in front of port 4747:
 
 ```sh
 cloudflared tunnel --url http://localhost:4747
