@@ -2,7 +2,7 @@
 // one, up to three. The resolver and the spawn are stand-ins, so nothing here starts a real cloudflared or asks DNS.
 import { expect, test } from "bun:test";
 import type { Subprocess } from "bun";
-import { Tunnel, type TunnelState } from "../tunnel";
+import { Tunnel, liveCheck, type TunnelState } from "../tunnel";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (ok: () => boolean, ms = 5000) => {
@@ -11,7 +11,7 @@ const until = async (ok: () => boolean, ms = 5000) => {
 };
 
 /** A cloudflared that says an address after `name` and stays up until it's killed (or `die()`d). */
-function fake(name: string) {
+function fake(name: string, silent = false) {
   let end!: (code: number) => void;
   const exited = new Promise<number>((r) => (end = r));
   let killed = false;
@@ -19,7 +19,7 @@ function fake(name: string) {
   const child = {
     stdin: { end() {} },
     stdout: new ReadableStream({ start: (c) => c.close() }),
-    stderr: new ReadableStream({ start: (c) => (c.enqueue(line), c.close()) }),
+    stderr: new ReadableStream({ start: (c) => (silent || c.enqueue(line), c.close()) }),
     exited,
     kill: () => ((killed = true), end(143)),
   } as unknown as Subprocess;
@@ -31,7 +31,8 @@ const rig = (live: (host: string) => boolean, spawn: (n: number) => Subprocess) 
   let spawned = 0;
   const t = new Tunnel(async () => new Response("x"), (s) => seen.push(s), {
     bin: "/fake/cloudflared",
-    tryMs: 300,
+    addressMs: 300,
+    liveMs: 300,
     pollMs: 20,
     published: async (h) => live(h),
     spawn: () => spawn(++spawned),
@@ -92,4 +93,25 @@ test("a first spawn that throws is an error from start()", () => {
   });
   expect(r.t.start()).toContain("nope");
   expect(r.seen).toEqual([]);
+});
+
+test("a cloudflared that names no address in time is replaced by a new try", async () => {
+  const kids = [fake("none", true), fake("got-one")];
+  const r = rig(() => true, (n) => kids[n - 1].child);
+  r.t.start();
+  expect(await until(() => r.last().state === "on")).toBe(true);
+  expect(r.spawns()).toBe(2);
+  expect(kids[0].killed()).toBe(true);
+});
+
+test("an address is live only when it's in DNS and /mcp answers 401 through the tunnel", async () => {
+  const asked: string[] = [];
+  const check = (inDns: boolean, code: number) =>
+    liveCheck(async () => inDns, async (url) => (asked.push(url), code))("quiet-fox.trycloudflare.com");
+  expect(await check(true, 401)).toBe(true);
+  expect(asked).toEqual(["https://quiet-fox.trycloudflare.com/mcp"]);
+  for (const code of [502, 530, 404, 200, 0]) expect(await check(true, code)).toBe(false);
+  asked.length = 0;
+  expect(await check(false, 401)).toBe(false);
+  expect(asked).toEqual([]); // not in DNS: nothing to ask
 });
