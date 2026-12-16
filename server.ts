@@ -32,6 +32,8 @@ import { claudeProjects } from "./projects";
 import { fixLedger, usageSummary } from "./usage";
 import { readTranscript, sessionFile, subagentFile, subagents } from "./transcript";
 import { readSettings, saveSettings, setupChecks } from "./setup";
+import { handleMcp } from "./mcp";
+import { createSender, deleteSender, listSenders, regenerateToken, senderLogo, updateSender, type SenderView } from "./senders";
 import { INLINE_IMAGE, MAX_FILE, attachmentPath, dropUnsent, fileSize, findAttachment, saveAttachment, stage, takeStaged } from "./attachments";
 
 const PORT = Number(process.env.PORT ?? 4747);
@@ -64,9 +66,12 @@ const ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]
 // check. Its requests still carry its own name in Host, so reading needs Host to be this server's.
 const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 
+// Headers a tunnel or reverse proxy adds to what it forwards.
+const PROXIED = ["x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connecting-ip", "x-real-ip"];
+
 const sockets = new Set<ServerWebSocket<unknown>>();
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
-const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
+const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "senders"; senders: SenderView[] } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
   const data = JSON.stringify(e);
   for (const s of sockets) s.send(data);
   if ("channelId" in e || e.type === "channel") toSlack?.(e as Event); // "channel": its status and task, in Slack's topic
@@ -122,6 +127,22 @@ function setStatus(ch: Channel, status: ChannelStatus | undefined): string | und
   return err;
 }
 
+/** A new channel, from the page or from /mcp: shown everywhere, and in Slack when it's connected. */
+function newChannel(name: string, cwd: string): Channel {
+  const ch = createChannel(name, cwd);
+  broadcast({ type: "channel", channel: ch });
+  slack.channelAdded(ch); // a private Slack channel for it, when Slack is connected
+  return ch;
+}
+
+// What a sender (senders.ts) does through /mcp goes the way the page's own requests go.
+const mcpDeps = {
+  post: (ch: Channel, text: string, sender: { id: string; name: string }) => void team.userMessage(ch, text, undefined, { sender }),
+  create: newChannel,
+  archive: (ch: Channel) => setStatus(ch, "archived"),
+  defaultCwd: DEFAULT_CWD,
+};
+
 if (!channels.size) createChannel("general", DEFAULT_CWD);
 dropUnsent(messages);
 
@@ -172,6 +193,7 @@ const state = () => ({
   sessions: team.sessions(),
   slack: slack.status(),
   slackLinks: slack.linkViews(),
+  senders: listSenders(),
   defaultCwd: DEFAULT_CWD,
   stub: !!setting("STUB"),
   channels: allChannels(),
@@ -270,6 +292,16 @@ Bun.serve({
       return server.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
     }
 
+    // The MCP endpoint (mcp.ts), reached through a tunnel: not this page's Host or Origin, so a sender's bearer token
+    // is what lets a request in.
+    if (p === "/mcp") {
+      noteActivity();
+      return handleMcp(req, mcpDeps);
+    }
+    // Everything else trusts that its caller is on this computer (an Origin header is easy to forge outside a browser).
+    // A tunnel or proxy (cloudflared, ngrok) says it forwarded the request: through one, only /mcp answers.
+    if (PROXIED.some((h) => req.headers.has(h))) return new Response("Only /mcp is reachable through a tunnel.", { status: 403 });
+
     // A chat session's job tools (job-tools.ts) call back here, with a token that's only good for that turn.
     const turn = p.match(/^\/api\/turn\/([0-9a-f-]{36})\/(start_job|check_jobs|read_job|stop_job|request_tool)$/);
     if (turn && req.method === "POST") {
@@ -360,6 +392,26 @@ Bun.serve({
         return json({ message: n ? `Harmonia restarts when the ${n} teammate${n === 1 ? " or job" : "s or jobs"} working now ${n === 1 ? "is" : "are"} done.` : "Restarting…", restartState: restartState() });
       }
 
+      // ----- Senders (senders.ts): apps that post through /mcp -----
+      if (p === "/api/senders" && !post) return json(listSenders());
+      if (p === "/api/senders" && post) {
+        const r = createSender(body.name, body.logo);
+        if (!("error" in r)) broadcast({ type: "senders", senders: listSenders() });
+        return "error" in r ? json(r, 400) : json(r);
+      }
+      const sd = p.match(/^\/api\/senders\/([0-9a-f-]{8})(?:\/(logo|token|delete))?$/);
+      if (sd) {
+        if (sd[2] === "logo" && !post) {
+          const logo = senderLogo(sd[1]);
+          return logo ? new Response(logo.bytes, { headers: { "content-type": logo.type, "x-content-type-options": "nosniff", "cache-control": "no-cache" } }) : json({ error: "No logo." }, 404);
+        }
+        if (!post) return json({ error: "not found" }, 404);
+        const r = sd[2] === "token" ? regenerateToken(sd[1]) : sd[2] === "delete" ? (deleteSender(sd[1]) ? { ok: true } : { error: "No such sender." }) : !sd[2] ? updateSender(sd[1], body) : { error: "not found" };
+        if (typeof r === "string" || "error" in r) return json({ error: typeof r === "string" ? r : r.error }, 400);
+        broadcast({ type: "senders", senders: listSenders() });
+        return json(r);
+      }
+
       // ----- Slack -----
       const slackState = () => ({ slack: slack.status(), links: slack.linkViews() });
       if (p === "/api/slack" && !post) return json(slackState());
@@ -409,10 +461,7 @@ Bun.serve({
         const cwd = String(body.cwd ?? "").trim() || DEFAULT_CWD;
         if (!name) return json({ error: "Give the channel a name." }, 400);
         if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return json({ error: `No such folder: ${cwd}` }, 400);
-        const ch = createChannel(name, cwd);
-        broadcast({ type: "channel", channel: ch });
-        slack.channelAdded(ch); // a private Slack channel for it, when Slack is connected
-        return json(ch);
+        return json(newChannel(name, cwd));
       }
 
       // Your DM with a teammate: made the first time you open it.

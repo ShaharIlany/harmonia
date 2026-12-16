@@ -155,6 +155,7 @@ button.badge:hover { background: var(--accent); color: var(--foreground); }
   background: color-mix(in oklch, var(--t) 18%, var(--background)); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--t) 30%, transparent); }
 .avatar.sm { width: 22px; height: 22px; font-size: 12px; } .avatar.xs { width: 20px; height: 20px; font-size: 12px; } .avatar.lg { width: 56px; height: 56px; font-size: 30px; }
 button.avatar { cursor: pointer; }
+.avatar img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
 .avatar .presence { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 2px var(--sidebar); }
 .avatar .presence.busy { background: var(--info); }
 .tabs, .seg { display: inline-flex; padding: 3px; border-radius: 9px; background: var(--muted); width: max-content; gap: 2px; flex-wrap: wrap; }

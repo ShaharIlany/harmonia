@@ -30,6 +30,10 @@ The data folder is `~/Library/Application Support/Harmonia` on a Mac,
 | `updateRepo` | the repo the app was built from | The GitHub repo to update from, as `owner/name`. |
 | `voiceLanguages` | the Mac's preferred languages | The languages voice messages are heard in, like `["he-IL", "en-US"]`. |
 
+The **Senders** on the same page (apps that post through `/mcp`) aren't in
+`settings.json`: they are kept in `senders.json` in the data folder, tokens as
+hashes. See [MCP](mcp.md).
+
 ## Environment variables
 
 `HARMONIA_STUB=1` (`bun run stub`) gives canned replies, with no Claude runs,

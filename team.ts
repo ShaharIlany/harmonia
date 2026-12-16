@@ -287,17 +287,18 @@ export class Team {
 
   /**
    * A message from you: typed here, or in a linked Slack conversation (`via: "slack"`, and where it is there), maybe
-   * with files (attachments.ts). An @mention, "Name, …" or a reply to a teammate's message goes to that teammate;
+   * with files (attachments.ts), or posted for you by a sender through /mcp (`sender`, mcp.ts). An @mention, "Name, …" or a reply to a teammate's message goes to that teammate;
    * anything else, the channel's Mozart decides. Either way Mozart may make it a reaction instead of a turn. In a DM,
    * it goes to the DM's teammate, whoever it names: nobody else is there.
    */
-  userMessage(ch: Channel, text: string, replyToId?: string, from: { via?: "slack"; slack?: SlackRef; files?: Attachment[]; voice?: Voice } = {}): Message {
+  userMessage(ch: Channel, text: string, replyToId?: string, from: { via?: "slack"; slack?: SlackRef; files?: Attachment[]; voice?: Voice; sender?: { id: string; name: string } } = {}): Message {
     const target = replyToId ? messages.get(ch.id)?.find((m) => m.id === replyToId) : undefined;
     const replyTo = target && { id: target.id, author: target.author, text: replyText(target).slice(0, 300) };
     const meta = {
       ...(replyTo && { replyTo }),
       ...(from.files?.length && { files: from.files }),
       ...(from.voice && { voice: from.voice }),
+      ...(from.sender && { sender: from.sender }),
       ...(from.via && { via: from.via }),
       ...(from.slack && { slack: from.slack }),
     };

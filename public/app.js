@@ -3,6 +3,7 @@
   const S = {
     user: "",
     roster: [],
+    senders: [], // apps that post through /mcp (senders.ts): id, name, logo URL
     models: [],
     efforts: [],
     people: {}, // lowercased name → { name, color, me }
@@ -321,13 +322,16 @@
       return `<div class="msg sys" data-id="${m.id}"><span>${esc(m.text)}${go}</span></div>`;
     }
     const t = byId(m.author);
-    const isUser = m.author === "user";
+    // Written for you by an app through /mcp (a sender, made in Setup check): shown as that app, with its logo.
+    const sender = m.author === "user" && m.meta && m.meta.sender ? m.meta.sender : null;
+    const isUser = m.author === "user" && !sender;
     // Someone else in a linked Slack conversation (or, before it, a Teams chat): shown, read by the teammates, but never wakes them.
     const guest = m.author === "guest" ? (m.meta && m.meta.guest) || { name: "Someone" } : null;
     const guestWhere = m.meta && m.meta.via === "teams" ? "Teams" : "Slack";
-    const name = isUser ? S.user : t ? t.name : guest ? guest.name : m.author;
+    const name = sender ? sender.name : isUser ? S.user : t ? t.name : guest ? guest.name : m.author;
     // A run of messages from one person within a few minutes, on one day, reads as one group: one name, bubbles close together.
-    const cont = prev && prev.author === m.author && m.ts - prev.ts < 5 * 60e3 && new Date(prev.ts).toDateString() === new Date(m.ts).toDateString();
+    const senderOf = (x) => (x.meta && x.meta.sender && x.meta.sender.id) || "";
+    const cont = prev && prev.author === m.author && senderOf(prev) === senderOf(m) && m.ts - prev.ts < 5 * 60e3 && new Date(prev.ts).toDateString() === new Date(m.ts).toDateString();
 
     const hasFiles = !!(m.meta && m.meta.files && m.meta.files.length);
     let body;
@@ -354,10 +358,13 @@
     const act = (attrs, label, icon) => `<button type="button" class="btn ghost icon sm" ${attrs} title="${label}" aria-label="${label}">${ic(icon, "sm")}</button>`;
     const actions = `<div class="hover-actions">${archived ? "" : act(`data-react-pick="${m.id}"`, "React", "smile") + act(`data-reply="${m.id}"`, `Reply${t ? ` (goes to ${esc(name)})` : ""}`, "reply") +
       (t ? act(`data-feedback="${m.id}"`, `Feedback for ${esc(name)}: ${esc(name)} updates its rules`, "pen") : "")}${act(`data-msg-menu="${m.id}"`, "More", "dots").replace('class="btn', 'class="m-more btn')}</div>`;
-    const who = isUser || cont ? "" : guest
-      ? `<div class="who"><span class="nm">${esc(name)}</span><span class="role">in ${guestWhere}</span><time title="${esc(tip)}">${fmtTime(m.ts)}</time></div>`
+    const who = isUser || cont ? "" : guest || sender
+      ? `<div class="who"><span class="nm">${esc(name)}</span><span class="role">${sender ? `app, for ${esc(S.user)}` : `in ${guestWhere}`}</span><time title="${esc(tip)}">${fmtTime(m.ts)}</time></div>`
       : `<div class="who"><button class="nm" data-person="${m.author}">${esc(name)}</button>${t ? `<span class="role">${esc(t.role)}</span>` : ""}<time title="${esc(tip)}">${fmtTime(m.ts)}</time></div>`;
-    const av = isUser ? "" : cont ? `<span class="m-av"></span>` : guest
+    const logo = sender && (S.senders.find((x) => x.id === sender.id) || {}).logo;
+    const av = isUser ? "" : cont ? `<span class="m-av"></span>` : sender
+      ? `<span class="avatar m-av sender-av" title="${esc(name)}, an app posting for ${esc(S.user)}">${logo ? `<img src="${esc(logo)}" alt="">` : "🔌"}</span>`
+      : guest
       ? `<span class="avatar m-av" title="${esc(name)}, in ${guestWhere}">👤</span>`
       : `<button class="avatar m-av" data-person="${m.author}" title="${esc(name)}'s settings">${t ? t.avatar : "🤖"}</button>`;
     return `<div class="msg ${isUser ? "out" : "in"} ${cont ? "cont" : "first"} ${m.kind === "error" ? "error" : ""}" data-id="${m.id}"${t ? ` style="--c:${t.color}"` : ""}>
@@ -2006,6 +2013,10 @@
       renderSessions();
       renderSidebar();
       if (S.view !== "channel") window.AgentPage.refreshSession?.();
+    } else if (e.type === "senders") {
+      S.senders = e.senders;
+      if (S.view === "channel" && S.current) renderMessages();
+      window.SetupPage.senders?.(e.senders);
     } else if (e.type === "roster") {
       setRoster(e.roster);
       renderSidebar();
@@ -2063,6 +2074,7 @@
     S.defaultCwd = st.defaultCwd;
     setRoster(st.roster);
     setSlack(st.slack, st.slackLinks);
+    S.senders = st.senders || [];
     renderSlackStatus();
     S.activity = {};
     for (const [cid, list] of Object.entries(st.activity)) S.activity[cid] = Object.fromEntries(list.map((a) => [a.agentId, a.status]));
