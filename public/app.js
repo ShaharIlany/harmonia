@@ -1636,7 +1636,7 @@
     el.title =
       t.state === "on" ? `MCP address: ${t.mcpUrl}\nClick to copy it or stop the tunnel.`
       : t.state === "failed" ? `${t.detail || "The tunnel stopped."}\nClick to try again.`
-      : t.state === "starting" ? "Waiting for cloudflared's address…"
+      : t.state === "starting" ? `Waiting for the tunnel's address to go live. ${t.detail || ""}`.trim()
       : t.installed ? "Open a tunnel so an app elsewhere can reach Harmonia's MCP endpoint (cloudflared)."
       : "A tunnel needs cloudflared. Install it with: brew install cloudflared";
     el.innerHTML = `<span class="dot ${cls}" aria-hidden="true"></span><span class="ts-text">${esc(text)}</span>`;

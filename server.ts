@@ -152,7 +152,7 @@ dropUnsent(messages);
 process.on("uncaughtException", (e) => console.error("Uncaught exception:", e instanceof Error ? e.stack ?? e : e));
 process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e instanceof Error ? e.stack ?? e : e));
 // The sidebar's tunnel (tunnel.ts) ends with the server, so no cloudflared is left serving a port nobody listens on.
-const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }));
+const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }), setting("STUB") ? { published: async () => true } : {});
 process.on("exit", () => tunnel.stopChild());
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.stopChild(), process.exit(0)));
 

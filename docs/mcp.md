@@ -41,7 +41,7 @@ posts in or archives them.
 Harmonia listens only on this computer (127.0.0.1). To reach it from elsewhere,
 click **Tunnel off** at the bottom left of the sidebar, next to the Slack
 status. Harmonia starts a Cloudflare quick tunnel (`cloudflared tunnel --url
-http://127.0.0.1:4747`); when it says **Tunnel on**, click it to copy the MCP
+http://127.0.0.1:4747`); it says **Tunnel on** once the address is live (Cloudflare publishes the name a minute or two after cloudflared prints it, and Harmonia waits for that); click it to copy the MCP
 address (`https://<random-name>.trycloudflare.com/mcp`) or to stop the tunnel.
 The address changes every time the tunnel starts, and the tunnel stops when
 Harmonia quits (or crashes). cloudflared forwards to a port of its own that
