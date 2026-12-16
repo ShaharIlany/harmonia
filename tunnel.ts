@@ -30,11 +30,14 @@ export const INSTALL_HINT = "brew install cloudflared";
 const LOGIN_TIMEOUT = 300_000;
 const HOSTNAME_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
-/** How long one try gets, from cloudflared's first line until its address answers. cloudflared names the address at once,
- * but Cloudflare publishes the name in DNS a minute or more later (sometimes much more); a client that tries the address
- * before that gets Cloudflare's 502 or 530 page. The public resolver remembers "no such name" for 60 seconds, so a try
- * is long enough to see a name published at about a minute and a half. */
-const TRY_MS = 150_000;
+/** How long cloudflared gets to name its address (a quick tunnel) or to connect (a named one). It does that in seconds. */
+const ADDRESS_MS = 45_000;
+/** How long the address then gets to answer. Cloudflare publishes a quick tunnel's name about a minute after cloudflared
+ * names it, and a resolver remembers "no such name" for 60 seconds, so 150 seconds sees a name published within a minute
+ * and a half. Longer isn't worth it: a name that isn't there by then has mostly never been published, and a new tunnel
+ * (below) is likelier to work than waiting on this one. A client that tries the address sooner gets Cloudflare's 502 or
+ * 530 page. */
+const LIVE_MS = 150_000;
 /** Some quick tunnels are never published at all; a new one usually is. */
 const TRIES = 3;
 const POLL_MS = 3000;
@@ -58,8 +61,8 @@ function findCloudflared(): string | undefined {
 }
 
 /** Whether a public resolver already knows the name. DNS over HTTPS, not this computer's resolver: that one remembers an
- * answer of "no such name" and would keep saying it after Cloudflare has published the name. */
-async function published(host: string): Promise<boolean> {
+ * answer of "no such name" and would keep saying it after Cloudflare has published the name. Only a hint. */
+async function inDns(host: string): Promise<boolean> {
   try {
     const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${host}&type=A`, { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(5000) });
     return ((await r.json()) as { Status?: number }).Status === 0;
@@ -80,12 +83,29 @@ async function run(bin: string, args: string[]): Promise<{ ok: boolean; out: str
   return { ok: code === 0, out: `${o}\n${e}` };
 }
 
+/** The status of a request to the address, or 0 when it can't be reached. */
+async function statusOf(url: string): Promise<number> {
+  try {
+    return (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(8000) })).status;
+  } catch {
+    return 0;
+  }
+}
+
+/** Whether the address is live: the name is published and a request to /mcp gets through the tunnel to Harmonia, which
+ * answers a request without a token with 401. (Cloudflare's own error pages are 502 and 530.) Exported for its test. */
+export const liveCheck =
+  (dns: (host: string) => Promise<boolean> = inDns, status: (url: string) => Promise<number> = statusOf) =>
+  async (host: string): Promise<boolean> =>
+    (await dns(host)) && (await status(`https://${host}/mcp`)) === 401;
+
 /** What a test replaces: how the name is looked up, how cloudflared is started, and the timings. */
 export type TunnelOptions = {
   published?: (host: string) => Promise<boolean>;
   spawn?: (cmd: string[]) => Subprocess;
   bin?: string;
-  tryMs?: number;
+  addressMs?: number;
+  liveMs?: number;
   pollMs?: number;
 };
 
@@ -153,10 +173,11 @@ export class Tunnel {
       const err = attempt < TRIES ? this.run(attempt + 1) : why + lastLine(log);
       if (err) this.set({ state: "failed", detail: err });
     };
-    const timer = setTimeout(() => {
+    // Two clocks: the address first, then its going live.
+    let timer = setTimeout(() => {
       if (this.child !== child || this.view.state !== "starting") return;
-      giveUp(`The tunnel's address wasn't live after ${TRIES} tries of ${(this.opts.tryMs ?? TRY_MS) / 1000} seconds; start it again.`);
-    }, this.opts.tryMs ?? TRY_MS);
+      giveUp(`cloudflared gave no address in ${(this.opts.addressMs ?? ADDRESS_MS) / 1000} seconds (${TRIES} tries).`);
+    }, this.opts.addressMs ?? ADDRESS_MS);
     // cloudflared logs to stderr; read both in case that changes.
     const read = async (stream: ReadableStream<Uint8Array>) => {
       const dec = new TextDecoder();
@@ -165,8 +186,13 @@ export class Tunnel {
         // A quick tunnel says its address; a named one has the hostname already and says when it's connected.
         const url = domain ? (log.includes("Registered tunnel connection") ? `https://${domain.hostname}` : undefined) : log.match(URL_RE)?.[0];
         if (url && this.child === child && this.view.state === "starting" && !said) {
-          said = true; // "on" waits for the name to answer
-          void this.whenLive(child, url, timer);
+          said = true; // "on" waits for the address to answer
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            if (this.child !== child || this.view.state !== "starting") return;
+            giveUp(`The tunnel's address wasn't live after ${TRIES} tries of ${(this.opts.liveMs ?? LIVE_MS) / 1000} seconds; start it again.`);
+          }, this.opts.liveMs ?? LIVE_MS);
+          void this.whenLive(child, url, () => clearTimeout(timer));
         }
       }
     };
@@ -181,13 +207,13 @@ export class Tunnel {
   }
 
   /** Moves to "on" once the address resolves, so the address that's shown is one a client can reach. */
-  private async whenLive(child: Subprocess, url: string, timer: ReturnType<typeof setTimeout>) {
+  private async whenLive(child: Subprocess, url: string, done: () => void) {
     const host = new URL(url).hostname;
-    const check = this.opts.published ?? published;
+    const check = this.opts.published ?? liveCheck();
     while (this.child === child && this.view.state === "starting") {
       if (await check(host)) {
         if (this.child !== child || this.view.state !== "starting") return;
-        clearTimeout(timer);
+        done();
         return this.set({ state: "on", url, mcpUrl: `${url}/mcp` });
       }
       await new Promise((r) => setTimeout(r, this.opts.pollMs ?? POLL_MS));
