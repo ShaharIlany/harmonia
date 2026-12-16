@@ -158,7 +158,7 @@ function fileSettings(): Record<string, any> {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("it isn't an object");
   return v;
 }
-const liveSettings = () => {
+export const liveSettings = () => {
   try {
     return fileSettings();
   } catch {
@@ -180,6 +180,8 @@ export const SETTING_SPECS: Record<string, Spec> = {
   updateFrom: { type: "string", hint: "Where updates come from: release (the default: the repo's latest GitHub release) or source (the branch's latest commit, built here)." },
   updateBranch: { type: "string", hint: "With updateFrom source: the branch to follow. Default: the one the app was built from." },
   updateRepo: { type: "string", hint: "The GitHub repo to update from, as owner/name. Default: the repo the app was built from." },
+  tunnelHostname: { type: "string", live: true, hint: "A hostname on your Cloudflare domain (like mcp.example.com) for the tunnel to use, so its address stays the same. Set it from the Tunnel menu after logging in with Cloudflare. Empty: the tunnel gets a new random address each time." },
+  tunnelName: { type: "string", live: true, hint: "The name of the Cloudflare tunnel behind tunnelHostname. Default: harmonia." },
   voiceLanguages: { type: "list", hint: "The languages voice notes are heard in, one per line (like he-IL and en-US). Default: the Mac's preferred languages." },
 };
 

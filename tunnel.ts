@@ -1,19 +1,35 @@
-// A Cloudflare quick tunnel, started and stopped from the sidebar, so an outside Claude can reach /mcp (mcp.ts) without
-// setting one up by hand. It runs the cloudflared program; nothing is added to Harmonia for it. cloudflared doesn't
+// A Cloudflare tunnel, started and stopped from the sidebar, so an outside Claude can reach /mcp (mcp.ts) without
+// setting one up by hand. By default a quick tunnel, whose address changes every time. After "Login with Cloudflare" and
+// a hostname on one of your domains (settings tunnelHostname), a named tunnel with that fixed address instead.
+// It runs the cloudflared program; nothing is added to Harmonia for it. cloudflared doesn't
 // forward to Harmonia's own port: it gets a listener of its own, on a port of its own, that answers /mcp and nothing
 // else, so the page, its API and its WebSocket can't be reached through the tunnel at all.
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { Server, Subprocess } from "bun";
 
 export type TunnelState = {
   state: "off" | "starting" | "on" | "failed";
   installed: boolean;
-  url?: string; // https://<name>.trycloudflare.com
+  url?: string; // https://<name>.trycloudflare.com, or https://<your hostname>
   mcpUrl?: string; // the same with /mcp
   detail?: string; // why it failed or stopped
+  loggedIn: boolean; // cloudflared has a login certificate for one of your Cloudflare domains
+  login?: "waiting" | "failed"; // "Login with Cloudflare" is open in the browser, or ended without a certificate
+  loginUrl?: string; // the page it opened, for when the browser didn't
+  loginDetail?: string; // why a login failed
+  hostname?: string; // the fixed address's hostname, when one is set up
 };
+type View = Pick<TunnelState, "state" | "url" | "mcpUrl" | "detail">;
+/** The fixed address from settings: the hostname and the name of the tunnel behind it. */
+export type Domain = { hostname: string; name: string };
 
 export const INSTALL_HINT = "brew install cloudflared";
+/** How long "Login with Cloudflare" waits for the browser page to be finished. */
+const LOGIN_TIMEOUT = 300_000;
+const HOSTNAME_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 /** How long a start gets, from cloudflared's first line until its address answers. cloudflared names the address at once,
  * but Cloudflare publishes the name in DNS a minute or more later (sometimes much more); a client that tries the address
  * before that gets Cloudflare's 502 or 530 page. */
@@ -48,20 +64,39 @@ async function published(host: string): Promise<boolean> {
   }
 }
 
+/** cloudflared's login certificate: `cloudflared tunnel login` stores it, and making a tunnel needs it. */
+const certFile = () => process.env.TUNNEL_ORIGIN_CERT || join(homedir(), ".cloudflared", "cert.pem");
+
+/** Runs cloudflared to the end: its output and whether it succeeded. */
+async function run(bin: string, args: string[]): Promise<{ ok: boolean; out: string }> {
+  const p = Bun.spawn([bin, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const timer = setTimeout(() => p.kill(), 60_000);
+  const [o, e, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  clearTimeout(timer);
+  return { ok: code === 0, out: `${o}\n${e}` };
+}
+
 export class Tunnel {
   private child?: Subprocess;
   private listener?: Server<undefined>;
-  private view: TunnelState = { state: "off", installed: false };
+  private view: View = { state: "off" };
+  private loginChild?: Subprocess;
+  private loginView: Pick<TunnelState, "login" | "loginUrl" | "loginDetail"> = {};
 
-  /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else. */
-  constructor(private mcp: (req: Request) => Promise<Response>, private emit: (t: TunnelState) => void, private isPublished: (host: string) => Promise<boolean> = published) {}
+  /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else. `domain` is the fixed address from settings, if any. */
+  constructor(
+    private mcp: (req: Request) => Promise<Response>,
+    private emit: (t: TunnelState) => void,
+    private isPublished: (host: string) => Promise<boolean> = published,
+    private domain: () => Domain | undefined = () => undefined,
+  ) {}
 
   status(): TunnelState {
-    return { ...this.view, installed: !!findCloudflared() };
+    return { ...this.view, ...this.loginView, installed: !!findCloudflared(), loggedIn: existsSync(certFile()), hostname: this.domain()?.hostname };
   }
 
-  private set(v: Omit<TunnelState, "installed">) {
-    this.view = { ...v, installed: this.view.installed };
+  private set(v: View) {
+    this.view = v;
     this.emit(this.status());
   }
 
@@ -70,13 +105,16 @@ export class Tunnel {
     if (this.child) return;
     const bin = findCloudflared();
     if (!bin) return `cloudflared isn't installed. Install it with: ${INSTALL_HINT}`;
+    const domain = this.domain();
+    if (domain && !existsSync(certFile())) return "The tunnel's domain is set, but cloudflared isn't logged in to Cloudflare. Log in with Cloudflare again, or clear the domain.";
     const mcp = this.mcp;
     this.listener = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: (req) => (new URL(req.url).pathname === "/mcp" ? mcp(req) : new Response("Only /mcp is reachable through the tunnel.", { status: 404 })),
     });
-    const cmd = [bin, "tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${this.listener.port}`];
+    const origin = `http://127.0.0.1:${this.listener.port}`;
+    const cmd = domain ? [bin, "tunnel", "--no-autoupdate", "run", "--url", origin, domain.name] : [bin, "tunnel", "--no-autoupdate", "--url", origin];
     const child = Bun.spawn(process.platform === "win32" ? cmd : ["/bin/sh", "-c", TIED, "sh", ...cmd], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     this.child = child;
     this.set({ state: "starting" });
@@ -92,7 +130,8 @@ export class Tunnel {
       const dec = new TextDecoder();
       for await (const chunk of stream) {
         log = (log + dec.decode(chunk)).slice(-4000);
-        const url = log.match(URL_RE)?.[0];
+        // A quick tunnel says its address; a named one has the hostname already and says when it's connected.
+        const url = domain ? (log.includes("Registered tunnel connection") ? `https://${domain.hostname}` : undefined) : log.match(URL_RE)?.[0];
         if (url && this.child === child && this.view.state === "starting" && !said) {
           said = true; // "on" waits for the name to answer
           void this.whenLive(child, url, timer);
@@ -127,6 +166,71 @@ export class Tunnel {
     this.set({ state: "off" });
   }
 
+  /** "Login with Cloudflare": `cloudflared tunnel login` opens Cloudflare's page in the browser and stores the certificate
+   * once you've picked a domain there. Returns at once; the result comes as a change of state. */
+  login(): string | undefined {
+    if (this.loginChild) return;
+    const bin = findCloudflared();
+    if (!bin) return `cloudflared isn't installed. Install it with: ${INSTALL_HINT}`;
+    if (existsSync(certFile())) return `cloudflared is logged in already (${certFile()}). Delete that file to log in to another account.`;
+    const child = Bun.spawn([bin, "tunnel", "login"], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    this.loginChild = child;
+    this.loginView = { login: "waiting" };
+    this.emit(this.status());
+    let log = "";
+    const timer = setTimeout(() => child.kill(), LOGIN_TIMEOUT);
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const dec = new TextDecoder();
+      for await (const chunk of stream) {
+        log = (log + dec.decode(chunk)).slice(-4000);
+        const url = log.match(/https:\/\/dash\.cloudflare\.com\/\S+/)?.[0];
+        if (url && this.loginChild === child && this.loginView.loginUrl !== url) {
+          this.loginView = { login: "waiting", loginUrl: url };
+          this.emit(this.status());
+        }
+      }
+    };
+    void read(child.stdout as ReadableStream<Uint8Array>).catch(() => {});
+    void read(child.stderr as ReadableStream<Uint8Array>).catch(() => {});
+    void child.exited.then((code) => {
+      clearTimeout(timer);
+      if (this.loginChild !== child) return;
+      this.loginChild = undefined;
+      this.loginView = existsSync(certFile()) ? {} : { login: "failed", loginDetail: `The login didn't finish (exit ${code}).${lastLine(log)}` };
+      this.emit(this.status());
+    });
+  }
+
+  /** Makes the named tunnel and its DNS record for `hostname` (or, with "", forgets the fixed address). `save` writes the
+   * settings. An error says what to fix. */
+  async setDomain(hostname: string, name: string, save: (hostname: string, name: string) => string | undefined): Promise<string | undefined> {
+    if (this.child) return "Stop the tunnel first.";
+    if (!hostname) return save("", "");
+    hostname = hostname.trim().toLowerCase();
+    if (!HOSTNAME_RE.test(hostname)) return "That isn't a hostname. Use one on your Cloudflare domain, like mcp.example.com.";
+    if (!NAME_RE.test(name)) return "A tunnel's name is letters, digits, - and _.";
+    const bin = findCloudflared();
+    if (!bin) return `cloudflared isn't installed. Install it with: ${INSTALL_HINT}`;
+    if (!existsSync(certFile())) return "Log in with Cloudflare first.";
+    const failed = (what: string, out: string) => `${what} failed.${lastLine(out)}`;
+    // An existing tunnel of this name is reused (it may be left from an earlier try), if its credentials are on this computer.
+    const listed = await run(bin, ["tunnel", "list", "--output", "json", "--name", name]);
+    let id: string | undefined;
+    try {
+      id = (JSON.parse(listed.out.slice(listed.out.indexOf("[")).trim()) as { id: string; name: string }[]).find((t) => t.name === name)?.id;
+    } catch {}
+    if (!id) {
+      const made = await run(bin, ["tunnel", "create", name]);
+      id = made.out.match(/with id ([0-9a-f-]{36})/)?.[1];
+      if (!made.ok || !id) return failed("Creating the tunnel", made.out);
+    } else if (!existsSync(join(homedir(), ".cloudflared", `${id}.json`))) {
+      return `A tunnel named ${name} exists in your Cloudflare account, but its credentials aren't on this computer. Pick another name.`;
+    }
+    const routed = await run(bin, ["tunnel", "route", "dns", name, hostname]);
+    if (!routed.ok) return failed(`Pointing ${hostname} at the tunnel`, routed.out);
+    return save(hostname, name);
+  }
+
   /** Ends cloudflared and its listener without a state change: for the server's own exit. */
   stopChild() {
     const c = this.child;
@@ -139,6 +243,14 @@ export class Tunnel {
     }
     this.listener?.stop(true);
     this.listener = undefined;
+  }
+
+  /** For the server's own exit: the tunnel and an open login. */
+  exit() {
+    this.stopChild();
+    const l = this.loginChild;
+    this.loginChild = undefined;
+    l?.kill();
   }
 }
 

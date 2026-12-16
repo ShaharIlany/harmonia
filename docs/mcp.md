@@ -49,6 +49,38 @@ answers only `/mcp`, so the page, its API and its live feed can't be reached
 through it. It needs cloudflared (`brew install cloudflared`); without it,
 the button shows that command.
 
+### An address that stays the same
+
+A quick tunnel's address changes every time, so anything that holds it (a
+claude.ai connector, say) has to be updated after each restart. To keep one
+address, use a hostname on a domain that's in your Cloudflare account. You do
+these steps once:
+
+1. Have a domain in Cloudflare (its nameservers pointed at Cloudflare). A free
+   account is enough.
+2. Click **Login with Cloudflare**, next to the tunnel button at the bottom
+   left. Harmonia runs `cloudflared tunnel login`, which opens Cloudflare's page
+   in your browser. Pick the domain and click **Authorize**. cloudflared stores
+   a certificate (`~/.cloudflared/cert.pem`) and the button changes to
+   **Set a domain**. If no page opened, click the button while it says
+   **Waiting for Cloudflare…** to copy the login address.
+3. Click **Set a domain** and type a hostname on that domain, like
+   `mcp.example.com`. Harmonia makes a tunnel named `harmonia`
+   (`cloudflared tunnel create`) and points the name at it
+   (`cloudflared tunnel route dns`). If the name already has a DNS record,
+   Harmonia says so and leaves it alone: delete the record in Cloudflare's DNS
+   page, or pick another name.
+4. Click **Tunnel off** as before. With a domain set, it starts that tunnel and
+   the address is always `https://mcp.example.com/mcp`. The tunnel still
+   forwards only `/mcp`.
+
+Clear the hostname in the same dialog to go back to quick tunnels. To log in to
+another Cloudflare account, delete `~/.cloudflared/cert.pem`. The hostname and
+the tunnel's name are `tunnelHostname` and `tunnelName` in
+[settings](settings.md); the tunnel's credentials stay in `~/.cloudflared`.
+Both buttons need cloudflared (`brew install cloudflared`); without it, the
+tunnel button shows that command.
+
 You can also run a tunnel yourself, in front of port 4747:
 
 ```sh
