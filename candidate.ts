@@ -158,13 +158,14 @@ function copyData(from: string, to: string) {
     for (const c of channels) delete c.mozart;
     writeFileSync(channelsFile, JSON.stringify(channels, null, 1));
   }
-  // No updates: a candidate is the branch you gave it, whatever the installed app is following.
+  // No updates: a candidate is the branch you gave it, whatever the installed app is following. No tunnel either: the
+  // installed app's copy of tunnelOn would open a second one and split /mcp between the two.
   const file = join(to, "settings.json");
   let settings: Record<string, unknown> = {};
   try {
     settings = JSON.parse(readFileSync(file, "utf8"));
   } catch {}
-  writeFileSync(file, JSON.stringify({ ...settings, autoUpdate: false }, null, 2));
+  writeFileSync(file, JSON.stringify({ ...settings, autoUpdate: false, tunnelOn: false }, null, 2));
 }
 
 const portFree = (port: number) =>

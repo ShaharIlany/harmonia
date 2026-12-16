@@ -28,6 +28,9 @@ The data folder is `~/Library/Application Support/Harmonia` on a Mac,
 | `updateFrom` | `release` | `source` follows a branch's commits instead of releases. |
 | `updateBranch` | the branch the app was built from (`main`) | With `"updateFrom": "source"`, the branch to follow. |
 | `updateRepo` | the repo the app was built from | The GitHub repo to update from, as `owner/name`. |
+| `tunnelHostname` | none | A hostname on your Cloudflare domain for the tunnel, so its address stays the same (see [MCP](mcp.md)). Set from the tunnel's **Set a domain** button, which also makes the tunnel and its DNS record. Read at each tunnel start, no restart. |
+| `tunnelOn` | off | Set by the tunnel button: on while the tunnel is open, so it comes back when Harmonia restarts or updates; stopping the tunnel clears it. |
+| `tunnelName` | `harmonia` | The name of the Cloudflare tunnel behind `tunnelHostname`. Read at each tunnel start, no restart. |
 | `voiceLanguages` | the Mac's preferred languages | The languages voice messages are heard in, like `["he-IL", "en-US"]`. |
 
 The **Senders** on the same page (apps that post through `/mcp`) aren't in

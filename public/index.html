@@ -83,7 +83,7 @@
         <div class="me-row">
           <span class="avatar sm" id="me-av" aria-hidden="true"></span>
           <span class="who"><b id="me-name">You</b>
-            <span class="me-status"><button type="button" id="slack-status" class="bridge-status off" title="Talk to your teammates from Slack"></button><button type="button" id="tunnel-status" class="bridge-status off" title="Open a tunnel so an app elsewhere can reach Harmonia's MCP endpoint"></button><span id="cli"></span></span></span>
+            <span class="me-status"><button type="button" id="slack-status" class="bridge-status off" title="Talk to your teammates from Slack"></button><button type="button" id="tunnel-status" class="bridge-status off" title="Open a tunnel so an app elsewhere can reach Harmonia's MCP endpoint"></button><button type="button" id="tunnel-domain" class="bridge-status off" hidden></button><span id="cli"></span></span></span>
           <label class="btn ghost icon sm notify-pick" title="When Harmonia notifies you">
             <svg class="i"><use href="#i-bell"/></svg>
             <select id="notify-level" aria-label="Notifications">
@@ -164,6 +164,20 @@
     <!-- Setup check and settings -->
     <main class="main agent-view" id="setup-view" hidden></main>
   </div>
+
+  <dialog id="tunnel-dialog">
+    <form method="dialog" id="tunnel-form" autocomplete="off">
+      <h2>Tunnel address</h2>
+      <label>Hostname<input name="hostname" id="tunnel-host" placeholder="mcp.example.com" spellcheck="false"></label>
+      <p class="hint">A name on the Cloudflare domain you picked when you logged in. Harmonia makes a tunnel for it and points the name there, so the address stays the same. Leave it empty to use a new random address each time.</p>
+      <p class="error" id="tunnel-error"></p>
+      <div class="dialog-btns">
+        <button value="ok" class="btn default" style="order: 4">Save</button>
+        <span class="spacer" style="order: 2"></span>
+        <button value="cancel" formnovalidate class="btn outline" style="order: 3">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="task-dialog">
     <form method="dialog" id="task-form" autocomplete="off">

@@ -1640,6 +1640,18 @@
       : t.installed ? "Open a tunnel so an app elsewhere can reach Harmonia's MCP endpoint (cloudflared)."
       : "A tunnel needs cloudflared. Install it with: brew install cloudflared";
     el.innerHTML = `<span class="dot ${cls}" aria-hidden="true"></span><span class="ts-text">${esc(text)}</span>`;
+    // Next to it: log in with Cloudflare, then a fixed address on one of your domains (it needs the tunnel off).
+    const d = $("tunnel-domain");
+    d.hidden = !t.installed || t.state === "on" || t.state === "starting";
+    const label = t.login === "waiting" ? "Waiting for Cloudflare…" : !t.loggedIn ? "Login with Cloudflare" : t.hostname || "Set a domain";
+    d.className = `bridge-status ${t.login === "failed" ? "bad" : t.loggedIn ? "ok" : "off"}`;
+    d.title =
+      t.login === "waiting" ? "Finish the login in the browser page Cloudflare opened. Click for its address."
+      : t.login === "failed" ? `${t.loginDetail || "The login didn't finish."}\nClick to try again.`
+      : !t.loggedIn ? "Log in to Cloudflare to give the tunnel an address on your own domain."
+      : t.hostname ? `The tunnel starts at https://${t.hostname}. Click to change it.`
+      : "Give the tunnel a fixed address on your Cloudflare domain.";
+    d.innerHTML = `<span class="dot ${d.className.split(" ")[1]}" aria-hidden="true"></span><span class="ts-text">${esc(label)}</span>`;
   }
   const startTunnel = () => api("/api/tunnel/start", {}).then((t) => ((S.tunnel = t), renderTunnelStatus()), (err) => toast(err.message));
   const stopTunnel = () => api("/api/tunnel/stop", {}).then((t) => ((S.tunnel = t), renderTunnelStatus()), (err) => toast(err.message));
@@ -1657,11 +1669,39 @@
         t.state === "starting" && { info: "Waiting for cloudflared's address…" },
         t.state === "failed" && { info: t.detail || "The tunnel stopped." },
         t.state === "failed" && { label: "Try again", icon: "refresh", run: startTunnel },
-        t.state !== "failed" && { label: "Stop the tunnel", icon: "stop", danger: true, run: stopTunnel },
+        { label: "Stop the tunnel", icon: "stop", danger: true, run: stopTunnel },
       ],
       at,
       b,
     );
+  });
+  const setTunnel = (t) => ((S.tunnel = t), renderTunnelStatus());
+  $("tunnel-domain").addEventListener("click", (e) => {
+    const t = S.tunnel || {};
+    if (t.login === "waiting") {
+      const b = e.currentTarget;
+      const at = { x: b.getBoundingClientRect().left, y: b.getBoundingClientRect().top - 4 };
+      return openMenu([{ info: "Finish the login on the Cloudflare page in your browser." }, t.loginUrl && { label: "Copy the login address", icon: "copy", run: () => copy(t.loginUrl, "Login address") }], at, b);
+    }
+    if (!t.loggedIn) return api("/api/tunnel/login", {}).then(setTunnel, (err) => toast(err.message));
+    $("tunnel-host").value = t.hostname || "";
+    $("tunnel-error").textContent = "";
+    $("tunnel-dialog").showModal();
+    $("tunnel-host").select();
+  });
+  $("tunnel-form").addEventListener("submit", async (e) => {
+    if (!e.submitter || e.submitter.value !== "ok") return;
+    e.preventDefault();
+    const btn = e.submitter;
+    btn.disabled = true;
+    $("tunnel-error").textContent = "Setting up the tunnel…";
+    try {
+      setTunnel(await api("/api/tunnel/domain", { hostname: $("tunnel-host").value }));
+      $("tunnel-dialog").close();
+    } catch (err) {
+      $("tunnel-error").textContent = err.message;
+    }
+    btn.disabled = false;
   });
   async function openSetup() {
     if (!(await canLeave())) return;

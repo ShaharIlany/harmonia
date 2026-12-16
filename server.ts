@@ -31,7 +31,7 @@ import { SlackBridge, type SlackEvent } from "./slack";
 import { claudeProjects } from "./projects";
 import { fixLedger, usageSummary } from "./usage";
 import { readTranscript, sessionFile, subagentFile, subagents } from "./transcript";
-import { readSettings, saveSettings, setupChecks } from "./setup";
+import { liveSettings, readSettings, saveSettings, setupChecks } from "./setup";
 import { handleMcp } from "./mcp";
 import { createSender, deleteSender, listSenders, regenerateToken, senderLogo, updateSender, type SenderView } from "./senders";
 import { Tunnel, type TunnelState } from "./tunnel";
@@ -152,9 +152,19 @@ dropUnsent(messages);
 process.on("uncaughtException", (e) => console.error("Uncaught exception:", e instanceof Error ? e.stack ?? e : e));
 process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e instanceof Error ? e.stack ?? e : e));
 // The sidebar's tunnel (tunnel.ts) ends with the server, so no cloudflared is left serving a port nobody listens on.
-const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }), setting("STUB") ? { published: async () => true } : {});
-process.on("exit", () => tunnel.stopChild());
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.stopChild(), process.exit(0)));
+// The fixed address for the tunnel (settings tunnelHostname), read again at each start so setting one needs no restart.
+const tunnelDomain = () => {
+  const s = liveSettings();
+  return typeof s.tunnelHostname === "string" && s.tunnelHostname ? { hostname: s.tunnelHostname, name: typeof s.tunnelName === "string" && s.tunnelName ? s.tunnelName : "harmonia" } : undefined;
+};
+const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }), setting("STUB") ? { published: async () => true } : {}, tunnelDomain);
+// A tunnel you left open comes back after a restart or an update (tunnelOn, set by the Tunnel button).
+if (liveSettings().tunnelOn === true) {
+  const err = tunnel.start();
+  if (err) console.error(`[tunnel] couldn't be reopened: ${err}`);
+}
+process.on("exit", () => tunnel.exit());
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.exit(), process.exit(0)));
 
 // Over-the-air updates (updates.ts). "Restart to update" restarts now: whatever is working is written down first and
 // picked up again by the next build. An automatic install waits until no teammate or job is working.
@@ -421,9 +431,22 @@ Bun.serve({
       if (p === "/api/tunnel" && !post) return json(tunnel.status());
       if (p === "/api/tunnel/start" && post) {
         const err = tunnel.start();
+        if (!err) saveSettings({ tunnelOn: true });
         return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
       }
-      if (p === "/api/tunnel/stop" && post) return (tunnel.stop(), json(tunnel.status()));
+      if (p === "/api/tunnel/stop" && post) return (tunnel.stop(), saveSettings({ tunnelOn: null }), json(tunnel.status()));
+      if (p === "/api/tunnel/login" && post) {
+        const err = tunnel.login();
+        return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
+      }
+      // A hostname makes the named tunnel and its DNS record, then saves it; an empty one goes back to quick tunnels.
+      if (p === "/api/tunnel/domain" && post) {
+        const err = await tunnel.setDomain(String(body.hostname ?? ""), String(body.name || tunnelDomain()?.name || "harmonia"), (hostname, name) => {
+          const r = saveSettings({ tunnelHostname: hostname, tunnelName: hostname && name !== "harmonia" ? name : "" });
+          return "error" in r ? r.error : undefined;
+        });
+        return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
+      }
 
       // ----- Slack -----
       const slackState = () => ({ slack: slack.status(), links: slack.linkViews() });
