@@ -1,6 +1,6 @@
 # Harmonia
 
-Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Elliot, Sherlock, Murphy, Emily; `team.json`) answer in channels. It is a Bun/TypeScript server with a plain-JS web UI in `public/`, a Swift Mac shell in `macapp/` and a C# Windows shell in `winapp/`. There are no runtime dependencies. README.md is the short intro and `docs/` is the user manual; this file is the map.
+Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Elliot, Sherlock, Murphy, Emily; `team.json`) answer in channels. It is a Bun/TypeScript server with a plain-JS web UI in `public/`, a Swift Mac shell in `macapp/` and a C# Windows shell in `winapp/`. The only runtime dependencies are `@modelcontextprotocol/sdk` and `zod`, for `/mcp`. README.md is the short intro and `docs/` is the user manual; this file is the map.
 
 **Main flow.** A user message (`Team.userMessage`, `team.ts`) → Mozart (`mozart.ts`, `decide`) picks who answers, or only a reaction, or nobody → the teammate's chat session (`Team.start`, run by `runAgent` in `runner.ts`, one session per teammate, shared by all channels) → optionally a job (`startJob` / `runJob`: its own Claude Code session in the channel's folder, started through the `start_job` tool from `job-tools.ts`) → the job's report comes back to the chat session as an event.
 
@@ -13,6 +13,7 @@ Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Ell
 - `agents.ts` reads and writes `~/.claude/agents/<id>.md` and `~/.claude/agent-memory/<id>/`.
 - `paths.ts` data folder, `settings.json`, embedded-file detection. `env.ts` reads `HARMONIA_*` (or the old `TEAM_CHAT_*`).
 - `slack.ts` the Slack bridge. Sections: Setup · Teammates as Slack members · DMs with a teammate · Slack → Harmonia · Reactions and ⚠️ feedback · Buttons and boxes · Commands · A channel's project · Harmonia's channels in Slack · Harmonia → Slack · Helpers · Tokens (Keychain). `slack-socket.ts` Socket Mode and the Web API, no SDK. `slack-marks.ts` status and task in a Slack channel's topic.
+- `mcp.ts` the MCP endpoint (`/mcp`, Streamable HTTP) for outside apps; `senders.ts` those apps (name, logo, hashed bearer token, `senders.json`). Through a tunnel only `/mcp` answers (`PROXIED`, `server.ts`). `tunnel.ts` the sidebar's cloudflared quick tunnel (`/api/tunnel`).
 - `candidate.ts` runs a pull request or branch as a second Harmonia (see below).
 - `sandbox.ts` macOS sandbox profile. `voice.ts` voice notes to text. `updates.ts` over-the-air updates.
 - `public/` the UI (`app.js`, `agent-page.js`, `slack-page.js`, `markdown.js`, `style.css`). `agents/` starter teammates. `docs/` brand and screenshots.
@@ -44,7 +45,7 @@ the current checkout as they are. Trying a change doesn't include merging it, pu
    `bun candidate.ts clean pr 12` (after any restore: `clean` deletes the snapshot).
 
 ## Conventions
-- No runtime dependencies. Embed files with `import x from "./file" with { type: "file" }` and read them through the import, so the compiled binary carries them (`bun run build:windows`; `macapp/build.sh` on the Mac).
+- No new runtime dependencies without asking (the MCP SDK and zod are the only ones). Embed files with `import x from "./file" with { type: "file" }` and read them through the import, so the compiled binary carries them (`bun run build:windows`; `macapp/build.sh` on the Mac).
 - Comments say why, in plain full sentences. User-facing strings are plain and specific.
 - Commit subjects: `Area: what changed, in plain words` (`Slack: …`, `Jobs: …`, `Mozart: …`).
 - `docs/` documents behaviour (`docs/settings.md` the settings and environment variables); update it in the same commit as the feature. Old `TEAM_CHAT_*` names still work (via `setting()` in `env.ts`); keep it so.
@@ -53,7 +54,7 @@ the current checkout as they are. Trying a change doesn't include merging it, pu
 Every push to `main` is tagged as the next patch version (`tag.yml`) and released (`release.yml`), and installed apps update to it by themselves within 30 minutes. `[skip ci]` in the commit message prevents the tag and release. Never push to `main` to "try" something; use a branch. `windows.yml` builds and smoke-tests the Windows server on every PR.
 
 ## Data, and what not to touch
-`paths.ts`: the data folder is `~/Library/Application Support/Harmonia` (Mac), `%APPDATA%\Harmonia` (Windows), `$XDG_DATA_HOME` or `~/.local/share/Harmonia` (Linux), `./data` when run from the repo, `HARMONIA_DATA` overrides. It holds `channels.json`, `team.json`, `slack.json`, `attachments/`, `mozart/` and `settings.json`. Keys in `settings.json`: `teamAgentsDir`, `defaultCwd`, `clickupWorkspace`, `clickupTaskPrefix`, `updateFrom`, `updateRepo`, `updateBranch`, `autoUpdate`, `voiceLanguages`, `protectedAllow`, `protectedGuard`.
+`paths.ts`: the data folder is `~/Library/Application Support/Harmonia` (Mac), `%APPDATA%\Harmonia` (Windows), `$XDG_DATA_HOME` or `~/.local/share/Harmonia` (Linux), `./data` when run from the repo, `HARMONIA_DATA` overrides. It holds `channels.json`, `team.json`, `slack.json`, `senders.json`, `attachments/`, `mozart/` and `settings.json`. Keys in `settings.json`: `teamAgentsDir`, `defaultCwd`, `clickupWorkspace`, `clickupTaskPrefix`, `updateFrom`, `updateRepo`, `updateBranch`, `autoUpdate`, `voiceLanguages`, `protectedAllow`, `protectedGuard`.
 
 In tests and experiments never write to the real `~/.claude` or the real data folder (set `HARMONIA_DATA` to a temp folder, and `HOME` too if `agents.ts` is involved), and never start a real `claude` run: use `HARMONIA_STUB=1`.
 

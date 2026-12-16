@@ -55,7 +55,7 @@ test("a job runs on the teammate's default model unless it picks one, and a cont
     const text = call("start_job", { ...full, approved_actions: ["none"], ...input });
     const id = text.match(/Started job (j\d+)/)?.[1];
     if (!id) throw new Error(text);
-    const job = ch.jobs.find((j: any) => j.id === id);
+    const job = ch.jobs.find((j: any) => j.id === id)!;
     job.status = "done"; // as if it had finished, so it can be continued
     return job;
   };

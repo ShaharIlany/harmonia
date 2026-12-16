@@ -1590,7 +1590,8 @@ export class SlackBridge {
       const root = this.threadOf(link, ch, m);
       this.inSlack.delete(ch.id); // you're writing in the app now: no typing messages in Slack
       if (m.meta?.files?.length) return void this.sendFiles(link, ch, m, root);
-      return this.postAs(USER_LOOK, link.conversationId, { markdown: m.text }, { thread: root, ref });
+      const text = m.meta?.sender ? `*${m.meta.sender.name}:* ${m.text}` : m.text; // posted for you by an app (mcp.ts)
+      return this.postAs(USER_LOOK, link.conversationId, { markdown: text }, { thread: root, ref });
     }
     const thread = this.threadOf(link, ch, m);
     if (m.author === "system") return this.postAs(undefined, link.conversationId, card(m, ch) ?? { markdown: `_${m.text}_` }, { thread, ref });

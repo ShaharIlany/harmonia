@@ -14,7 +14,7 @@ import mozartRulesFile from "./mozart-rules.md" with { type: "file" };
 import { MOZART_DIR } from "./paths";
 import { withDays } from "./dates";
 import { setting } from "./env";
-import { ROSTER, TRIAGE, USER_NAME, addressedAtStart, mentions, nameOf, teammate } from "./roster";
+import { ROSTER, TRIAGE, USER_NAME, addressedAtStart, mentions, nameOf, teammate, writerOf } from "./roster";
 import { runAgent } from "./runner";
 import { recordResult } from "./usage";
 import { saveChannels, type Channel, type Message, type MozartSession } from "./store";
@@ -192,7 +192,7 @@ export async function decide(o: {
     channel: ch.name,
     fresh,
     lines,
-    who: msg.author === "user" ? USER_NAME : nameOf(msg.author),
+    who: writerOf(msg),
     text,
     waitingOn: o.waitingOn,
     addressed,

@@ -6,7 +6,7 @@ import { DATA } from "./paths";
 import { withDays } from "./dates";
 import { filesLines } from "./attachments";
 import { languageName } from "./voice";
-import { USER_NAME, nameOf, teammate } from "./roster";
+import { USER_NAME, nameOf, teammate, writerOf } from "./roster";
 import type { Channel, Message } from "./store";
 
 /** Where a channel is, as the teammates read it: "#name", or "your DM with <you>". */
@@ -67,7 +67,7 @@ export function line(m: Message, channelId?: string): string {
   // A teammate's emoji on your message (instead of a turn, or as its whole answer): it's been answered.
   const reacted = m.author === "user" ? (m.meta?.reactions ?? []).filter((x) => teammate(x.by)).map((x) => `${nameOf(x.by)} ${x.emoji}`) : [];
   const quote = re && m.meta?.feedbackFor ? ` (feedback for ${nameOf(m.meta.feedbackFor)} on its message "${re.text.replace(/\s+/g, " ").slice(0, 200)}")` : re ? ` (replying to ${re.author === "user" ? "their own" : `${nameOf(re.author)}'s`} message "${re.text.replace(/\s+/g, " ").slice(0, 200)}")` : "";
-  return `[${time(m.ts)}] ${nameOf(m.author)}${quote}${voice}: ${m.text}${files}${reacted.length ? ` (reacted: ${reacted.join(", ")})` : ""}`;
+  return `[${time(m.ts)}] ${writerOf(m)}${quote}${voice}: ${m.text}${files}${reacted.length ? ` (reacted: ${reacted.join(", ")})` : ""}`;
 }
 
 /** A message from someone else is replayed to a teammate up to this long; the channel file has the rest. */

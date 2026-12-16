@@ -1,6 +1,6 @@
 // The setup check and settings page: what Harmonia needs and whether it has it (setup.ts), and settings.json's keys.
 (() => {
-  const { S, $, api, esc, toast, openChannel } = window.TeamApp;
+  const { S, $, api, esc, toast, openChannel, ago } = window.TeamApp;
 
   const view = () => $("setup-view");
   let checks = null; // from /api/setup
@@ -105,6 +105,116 @@
       ${r.cant ? "" : `<button class="btn outline sm" data-restart ${r.pending ? "disabled" : ""}>${r.working ? "Restart when idle" : "Restart now"}</button>`}</div>`;
   }
 
+  // ---------- Senders: apps that post through /mcp (senders.ts, mcp.ts) ----------
+
+  let fresh = null; // { id, token }: a token just made, shown until the page is left
+
+  function senderRow(x) {
+    const used = x.lastUsedAt ? `last used ${ago(x.lastUsedAt)}` : "never used";
+    const token = fresh && fresh.id === x.id
+      ? `<div class="hint"><b>Its token, shown only now:</b> copy it into the app's connection settings.</div>
+         <div class="row-btns"><input class="mono" readonly value="${esc(fresh.token)}" data-token style="flex:1;min-width:240px" /><button class="btn default sm" data-copy-token>Copy</button></div>`
+      : "";
+    return `<li class="sk-item" data-sender="${x.id}">
+      <span class="avatar lg">${x.logo ? `<img src="${esc(x.logo)}" alt="">` : "🔌"}</span>
+      <div class="sk-main">
+        <div class="sk-top"><input data-sender-name value="${esc(x.name)}" maxlength="60" aria-label="Name" autocomplete="off" style="font-weight:600" /> <span class="hint">token made ${ago(x.tokenAt)}, ${used}</span></div>
+        <div class="row-btns">
+          <button class="btn outline sm" data-sender-rename>Save name</button>
+          <button class="btn outline sm" data-sender-logo>${x.logo ? "Change logo" : "Add logo"}</button>
+          ${x.logo ? `<button class="btn outline sm" data-sender-nologo>Remove logo</button>` : ""}
+          <button class="btn outline sm" data-sender-token>New token</button>
+          <button class="btn outline sm" data-sender-delete>Delete</button>
+        </div>
+        ${token}
+      </div>
+    </li>`;
+  }
+
+  function sendersHtml() {
+    const list = S.senders || [];
+    return `<section class="card">
+      <h2>Senders</h2>
+      <p class="hint" style="margin-bottom:10px">Apps (a Claude client, say) that post in Harmonia through its MCP endpoint,
+        <code>${esc(location.origin)}/mcp</code>, or your tunnel's address with <code>/mcp</code> at the end. Each has its own token, sent as
+        <code>Authorization: Bearer &lt;token&gt;</code>; its messages show its name and logo, and wake the teammates like yours.</p>
+      ${list.length ? `<ul class="sk-list">${list.map(senderRow).join("")}</ul>` : ""}
+      <form data-new-sender class="row-btns" style="margin-top:12px;align-items:center">
+        <input name="name" placeholder="Name, like Claude Duet" maxlength="60" autocomplete="off" style="flex:1;min-width:200px" />
+        <button class="btn outline sm" type="button" data-new-logo>Logo…</button><span class="hint" data-new-logo-name></span>
+        <button class="btn primary" type="submit">Add sender</button>
+      </form>
+      <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-logo-file hidden />
+    </section>`;
+  }
+  const drawSenders = () => {
+    if ($("su-senders")) $("su-senders").innerHTML = sendersHtml();
+  };
+
+  /** A picture you pick, as a data URL; null if you picked none. */
+  let pickFor = null;
+  const pickLogo = (then) => {
+    const input = view().querySelector("[data-logo-file]");
+    pickFor = then;
+    input.value = "";
+    input.click();
+  };
+  view().addEventListener("change", (e) => {
+    const input = e.target.closest("[data-logo-file]");
+    const file = input && input.files[0];
+    if (!file || !pickFor) return;
+    if (file.size > 190 * 1024) return toast("Pick a logo under 190 KB.");
+    const r = new FileReader();
+    r.onload = () => pickFor(String(r.result), file.name);
+    r.readAsDataURL(file);
+  });
+
+  let newLogo = "";
+  async function senderAction(b) {
+    const id = b.closest("[data-sender]").dataset.sender;
+    const x = S.senders.find((s) => s.id === id);
+    if (!x) return;
+    const update = (body) => api(`/api/senders/${id}`, body).then((v) => ((S.senders = S.senders.map((s) => (s.id === id ? v : s))), drawSenders()), (err) => toast(err.message));
+    if (b.matches("[data-sender-rename]")) {
+      // The Mac app's window has no prompt(), so the name is edited in place.
+      const name = b.closest("[data-sender]").querySelector("[data-sender-name]").value;
+      if (name.trim() !== x.name) update({ name });
+    } else if (b.matches("[data-sender-logo]")) pickLogo((logo) => update({ logo }));
+    else if (b.matches("[data-sender-nologo]")) update({ logo: "" });
+    else if (b.matches("[data-sender-token]")) {
+      if (!confirm(`Make a new token for ${x.name}? Its current token stops working at once.`)) return;
+      try {
+        const r = await api(`/api/senders/${id}/token`, {});
+        fresh = { id, token: r.token };
+        S.senders = S.senders.map((s) => (s.id === id ? r.sender : s));
+        drawSenders();
+      } catch (err) {
+        toast(err.message);
+      }
+    } else if (b.matches("[data-sender-delete]")) {
+      if (!confirm(`Delete ${x.name}? Its token stops working; the messages it posted stay.`)) return;
+      try {
+        await api(`/api/senders/${id}/delete`, {});
+        S.senders = S.senders.filter((s) => s.id !== id);
+        drawSenders();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+  }
+
+  async function addSender(form) {
+    try {
+      const r = await api("/api/senders", { name: form.elements.name.value, ...(newLogo && { logo: newLogo }) });
+      fresh = { id: r.sender.id, token: r.token };
+      newLogo = "";
+      if (!S.senders.some((s) => s.id === r.sender.id)) S.senders = [...S.senders, r.sender];
+      drawSenders();
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
   function page() {
     const back = window.TeamApp.currentChannel();
     return `
@@ -122,6 +232,7 @@
     <div class="ag-scroll">
       <div id="su-checks">${checksHtml()}</div>
       <div id="su-settings">${settingsHtml()}</div>
+      <div id="su-senders">${sendersHtml()}</div>
     </div>`;
   }
 
@@ -160,6 +271,17 @@
     if (t.closest("[data-menu]")) return $("app").classList.toggle("nav-open");
     if (t.closest("[data-recheck]")) return load();
     if (t.closest("[data-restart]")) return restartNow(t.closest("[data-restart]"));
+    const sb = t.closest("[data-sender] button");
+    if (sb && !sb.matches("[data-copy-token]")) return senderAction(sb);
+    if (t.closest("[data-copy-token]")) {
+      const v = view().querySelector("[data-token]").value;
+      return navigator.clipboard.writeText(v).then(() => toast("Token copied."), () => toast("Couldn't copy: select it and copy by hand."));
+    }
+    if (t.closest("[data-new-logo]"))
+      return pickLogo((logo, name) => {
+        newLogo = logo;
+        view().querySelector("[data-new-logo-name]").textContent = name;
+      });
   });
   // Quick login (app.js) says when the CLI is signed in: check again, so the sign-in item turns green.
   document.addEventListener("harmonia:cli-signed-in", () => S.view === "setup" && load());
@@ -193,6 +315,8 @@
     }
   }
   view().addEventListener("submit", (e) => {
+    const add = e.target.closest("[data-new-sender]");
+    if (add) return e.preventDefault(), addSender(add);
     const form = e.target.closest("[data-settings]");
     if (!form) return;
     e.preventDefault();
@@ -218,8 +342,14 @@
   });
 
   window.SetupPage = {
+    /** The senders changed (here, or in another window): redrawn, keeping a token just shown. */
+    senders(list) {
+      S.senders = list;
+      if (S.view === "setup") drawSenders();
+    },
     render() {
       restart = [];
+      fresh = null;
       view().innerHTML = page();
       load();
       api("/api/settings")

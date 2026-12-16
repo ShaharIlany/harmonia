@@ -32,6 +32,9 @@ import { claudeProjects } from "./projects";
 import { fixLedger, usageSummary } from "./usage";
 import { readTranscript, sessionFile, subagentFile, subagents } from "./transcript";
 import { readSettings, saveSettings, setupChecks } from "./setup";
+import { handleMcp } from "./mcp";
+import { createSender, deleteSender, listSenders, regenerateToken, senderLogo, updateSender, type SenderView } from "./senders";
+import { Tunnel, type TunnelState } from "./tunnel";
 import { INLINE_IMAGE, MAX_FILE, attachmentPath, dropUnsent, fileSize, findAttachment, saveAttachment, stage, takeStaged } from "./attachments";
 
 const PORT = Number(process.env.PORT ?? 4747);
@@ -64,9 +67,12 @@ const ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]
 // check. Its requests still carry its own name in Host, so reading needs Host to be this server's.
 const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 
+// Headers a tunnel or reverse proxy adds to what it forwards.
+const PROXIED = ["x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connecting-ip", "x-real-ip"];
+
 const sockets = new Set<ServerWebSocket<unknown>>();
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
-const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
+const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "senders"; senders: SenderView[] } | { type: "tunnel"; tunnel: TunnelState } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
   const data = JSON.stringify(e);
   for (const s of sockets) s.send(data);
   if ("channelId" in e || e.type === "channel") toSlack?.(e as Event); // "channel": its status and task, in Slack's topic
@@ -122,13 +128,33 @@ function setStatus(ch: Channel, status: ChannelStatus | undefined): string | und
   return err;
 }
 
+/** A new channel, from the page or from /mcp: shown everywhere, and in Slack when it's connected. */
+function newChannel(name: string, cwd: string): Channel {
+  const ch = createChannel(name, cwd);
+  broadcast({ type: "channel", channel: ch });
+  slack.channelAdded(ch); // a private Slack channel for it, when Slack is connected
+  return ch;
+}
+
+// What a sender (senders.ts) does through /mcp goes the way the page's own requests go.
+const mcpDeps = {
+  post: (ch: Channel, text: string, sender: { id: string; name: string }) => void team.userMessage(ch, text, undefined, { sender }),
+  create: newChannel,
+  archive: (ch: Channel) => setStatus(ch, "archived"),
+  defaultCwd: DEFAULT_CWD,
+  used: noteActivity,
+};
+
 if (!channels.size) createChannel("general", DEFAULT_CWD);
 dropUnsent(messages);
 
 // A bug in a timer or promise chain is logged, not fatal: the server and everyone's chats keep running.
 process.on("uncaughtException", (e) => console.error("Uncaught exception:", e instanceof Error ? e.stack ?? e : e));
 process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e instanceof Error ? e.stack ?? e : e));
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), process.exit(0)));
+// The sidebar's tunnel (tunnel.ts) ends with the server, so no cloudflared is left serving a port nobody listens on.
+const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }));
+process.on("exit", () => tunnel.stopChild());
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.stopChild(), process.exit(0)));
 
 // Over-the-air updates (updates.ts). "Restart to update" restarts now: whatever is working is written down first and
 // picked up again by the next build. An automatic install waits until no teammate or job is working.
@@ -172,6 +198,8 @@ const state = () => ({
   sessions: team.sessions(),
   slack: slack.status(),
   slackLinks: slack.linkViews(),
+  senders: listSenders(),
+  tunnel: tunnel.status(),
   defaultCwd: DEFAULT_CWD,
   stub: !!setting("STUB"),
   channels: allChannels(),
@@ -264,6 +292,15 @@ Bun.serve({
       return new Response("Bad request", { status: 400 }); // no Host header: nothing to answer
     }
     const p = url.pathname;
+
+    // The MCP endpoint (mcp.ts), reached through a tunnel: not this page's Host or Origin, so a sender's bearer token
+    // is what lets a request in. The sidebar's tunnel has a listener of its own (tunnel.ts); this one is for a tunnel
+    // you run yourself in front of this port.
+    if (p === "/mcp") return handleMcp(req, mcpDeps);
+    // Everything else, the WebSocket too, trusts that its caller is on this computer (an Origin header is easy to forge
+    // outside a browser). A tunnel or proxy (cloudflared, ngrok) says it forwarded the request: through one, only /mcp
+    // answers.
+    if (PROXIED.some((h) => req.headers.has(h))) return new Response("Only /mcp is reachable through a tunnel.", { status: 403 });
 
     if (p === "/ws") {
       if (!ORIGINS.has(req.headers.get("origin") ?? "")) return new Response("forbidden", { status: 403 });
@@ -360,6 +397,34 @@ Bun.serve({
         return json({ message: n ? `Harmonia restarts when the ${n} teammate${n === 1 ? " or job" : "s or jobs"} working now ${n === 1 ? "is" : "are"} done.` : "Restarting…", restartState: restartState() });
       }
 
+      // ----- Senders (senders.ts): apps that post through /mcp -----
+      if (p === "/api/senders" && !post) return json(listSenders());
+      if (p === "/api/senders" && post) {
+        const r = createSender(body.name, body.logo);
+        if (!("error" in r)) broadcast({ type: "senders", senders: listSenders() });
+        return "error" in r ? json(r, 400) : json(r);
+      }
+      const sd = p.match(/^\/api\/senders\/([0-9a-f-]{8})(?:\/(logo|token|delete))?$/);
+      if (sd) {
+        if (sd[2] === "logo" && !post) {
+          const logo = senderLogo(sd[1]);
+          return logo ? new Response(logo.bytes, { headers: { "content-type": logo.type, "x-content-type-options": "nosniff", "cache-control": "no-cache" } }) : json({ error: "No logo." }, 404);
+        }
+        if (!post) return json({ error: "not found" }, 404);
+        const r = sd[2] === "token" ? regenerateToken(sd[1]) : sd[2] === "delete" ? (deleteSender(sd[1]) ? { ok: true } : { error: "No such sender." }) : !sd[2] ? updateSender(sd[1], body) : { error: "not found" };
+        if (typeof r === "string" || "error" in r) return json({ error: typeof r === "string" ? r : r.error }, 400);
+        broadcast({ type: "senders", senders: listSenders() });
+        return json(r);
+      }
+
+      // ----- The tunnel (tunnel.ts) for /mcp. Like all of /api, never reachable through the tunnel itself (PROXIED). -----
+      if (p === "/api/tunnel" && !post) return json(tunnel.status());
+      if (p === "/api/tunnel/start" && post) {
+        const err = tunnel.start();
+        return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
+      }
+      if (p === "/api/tunnel/stop" && post) return (tunnel.stop(), json(tunnel.status()));
+
       // ----- Slack -----
       const slackState = () => ({ slack: slack.status(), links: slack.linkViews() });
       if (p === "/api/slack" && !post) return json(slackState());
@@ -409,10 +474,7 @@ Bun.serve({
         const cwd = String(body.cwd ?? "").trim() || DEFAULT_CWD;
         if (!name) return json({ error: "Give the channel a name." }, 400);
         if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return json({ error: `No such folder: ${cwd}` }, 400);
-        const ch = createChannel(name, cwd);
-        broadcast({ type: "channel", channel: ch });
-        slack.channelAdded(ch); // a private Slack channel for it, when Slack is connected
-        return json(ch);
+        return json(newChannel(name, cwd));
       }
 
       // Your DM with a teammate: made the first time you open it.
