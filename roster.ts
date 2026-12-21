@@ -42,7 +42,7 @@ export const ROSTER: Teammate[] = JSON.parse(readFileSync(FILE, "utf8")).map((t:
   ...t,
   // Lowercase, as the settings page's colour input gives it back: otherwise its Save button stays lit.
   color: (t.color?.toLowerCase() === OLD_COLORS[t.id] ? (TEAM_DEFAULTS.find((d) => d.id === t.id)?.color ?? t.color) : t.color)?.toLowerCase(),
-  chatModel: t.chatModel ?? "claude-opus-5-5",
+  chatModel: t.chatModel ?? "claude-opus-5-6",
   chatEffort: t.chatEffort ?? "low",
   routing: t.routing ?? TEAM_DEFAULTS.find((d) => d.id === t.id)?.routing ?? "",
 }));

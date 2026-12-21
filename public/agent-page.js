@@ -3,8 +3,8 @@
   const { S, $, api, esc, byId, ago, toast, openChannel, openAgentSession, kTok, STATUS } = window.TeamApp;
 
   const MODEL_INFO = {
-    opus: ["Opus 5.5", "Deep reasoning for design, code and review"],
-    sonnet: ["Sonnet 5.5", "Fast and capable for everyday work"],
+    opus: ["Opus 5.6", "Deep reasoning for design, code and review"],
+    sonnet: ["Sonnet 5.6", "Fast and capable for everyday work"],
     haiku: ["Haiku 5.5", "Quickest and cheapest, for light jobs"],
     fable: ["Fable 5.2", "Most capable, and the most expensive"],
     inherit: ["Default", "Whatever Claude Code uses by default"],

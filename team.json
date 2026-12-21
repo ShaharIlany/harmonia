@@ -5,7 +5,7 @@
     "avatar": "🧙🏻‍♂️",
     "role": "Customer success",
     "color": "#f5ca40",
-    "chatModel": "claude-opus-5-5",
+    "chatModel": "claude-opus-5-6",
     "chatEffort": "low",
     "routing": "customers, customer emails, updates, presentations"
   },
@@ -15,7 +15,7 @@
     "avatar": "👨🏻‍🎨",
     "role": "Architecture",
     "color": "#4298ef",
-    "chatModel": "claude-opus-5-5",
+    "chatModel": "claude-opus-5-6",
     "chatEffort": "low",
     "routing": "design, plans, options and trade-offs"
   },
@@ -25,7 +25,7 @@
     "avatar": "🧑🏻‍💻",
     "role": "Code",
     "color": "#48dabf",
-    "chatModel": "claude-opus-5-5",
+    "chatModel": "claude-opus-5-6",
     "chatEffort": "low",
     "routing": "write, change or fix code"
   },
@@ -35,7 +35,7 @@
     "avatar": "🕵🏻‍♂️",
     "role": "Code review",
     "color": "#8968f7",
-    "chatModel": "claude-opus-5-5",
+    "chatModel": "claude-opus-5-6",
     "chatEffort": "low",
     "routing": "review a diff, branch or PR"
   },
@@ -45,7 +45,7 @@
     "avatar": "👨🏻‍🔬",
     "role": "QA",
     "color": "#f25165",
-    "chatModel": "claude-opus-5-5",
+    "chatModel": "claude-opus-5-6",
     "chatEffort": "low",
     "routing": "test, try to break, reproduce bugs"
   },
@@ -55,7 +55,7 @@
     "avatar": "👩🏻‍💼",
     "role": "Secretary",
     "color": "#f28e2e",
-    "chatModel": "claude-sonnet-5-5",
+    "chatModel": "claude-sonnet-5-6",
     "chatEffort": "medium",
     "routing": "calendar, meetings, email drafts, ClickUp tasks, summaries, greetings"
   }
