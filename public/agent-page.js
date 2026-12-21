@@ -17,7 +17,9 @@
     max: "Everything it has; slow and costly",
   };
   const CHAT_INFO = {
+    "claude-opus-5-6": "Newest Opus: best judgment for briefs and summaries",
     "claude-opus-5-5": "Best judgment for briefs and summaries",
+    "claude-sonnet-5-6": "Newest Sonnet: quick and capable",
     "claude-sonnet-5-5": "Quick and capable",
     "claude-haiku-5-5": "Fastest and cheapest; light judgment",
     "claude-fable-5-2": "Most capable, priciest",
