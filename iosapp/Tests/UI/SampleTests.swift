@@ -5,7 +5,7 @@ import XCTest
 /// ios-screenshots. Skipped when no such Harmonia is given:
 ///   HARMONIA_MAC            its address on this computer, http://127.0.0.1:4776
 ///   HARMONIA_PHONE_ADDRESS  the address to type in the app, 127.0.0.1:4777
-///   HARMONIA_PUSHBOX        a file whose contents Tests/push-courier.sh delivers as a push
+///   HARMONIA_PUSHBOX        a file whose contents Tests/courier.sh delivers as a push ("dark" turns dark mode on)
 /// The tests build on each other and run in the order of their names: the first one pairs the phone.
 @MainActor
 final class SampleTests: XCTestCase {
@@ -143,13 +143,12 @@ final class SampleTests: XCTestCase {
     try push("👩🏻‍💼 Emily · #morning-brief", "Shall I move the 10:30?", channel: target, to: box)
     let banner = try notification("Shall I move", within: 40)
     banner.press(forDuration: 1.5)
-    let reply = springboard.buttons["Reply"]
-    try require(reply.waitForExistence(timeout: 10), "The notification has no Reply button")
-    reply.tap()
-    pause(2)
+    // Reply is the only button a message has, so iOS opens its text field right away.
+    let send = springboard.buttons["Send"].firstMatch
+    try require(send.waitForExistence(timeout: 10), "The notification has no reply field")
     springboard.typeText("Yes, to 11:00")
     photograph("15 reply")
-    springboard.buttons["Send"].firstMatch.tap()
+    send.tap()
 
     var arrived = false
     for _ in 0..<20 {
@@ -163,8 +162,9 @@ final class SampleTests: XCTestCase {
 
   func test5DarkMode() async throws {
     try begin()
-    XCUIDevice.shared.appearance = .dark
-    defer { XCUIDevice.shared.appearance = .light }
+    let box = try environment("HARMONIA_PUSHBOX")
+    try "dark".write(toFile: box, atomically: true, encoding: .utf8)
+    pause(4)
     app.launch()
     try require(onPage("csv-export").waitForExistence(timeout: 60), "The page didn't come up")
     pause(4)
@@ -177,7 +177,7 @@ final class SampleTests: XCTestCase {
 
   // MARK: Helpers
 
-  /// What the Mac would have Apple deliver (phone-api.ts), handed to Tests/push-courier.sh.
+  /// What the Mac would have Apple deliver (phone-api.ts), handed to Tests/courier.sh.
   private func push(_ title: String, _ body: String, channel: String, to box: String) throws {
     let payload: [String: Any] = [
       "aps": [

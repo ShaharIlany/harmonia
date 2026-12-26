@@ -93,7 +93,8 @@ jobs:
           TEST_RUNNER_HARMONIA_PHONE_ADDRESS: 127.0.0.1:4777
           TEST_RUNNER_HARMONIA_PUSHBOX: /tmp/harmonia-push.apns
         run: |
-          iosapp/Tests/push-courier.sh "$TEST_RUNNER_HARMONIA_PUSHBOX" &
+          iosapp/build.sh --simulator
+          iosapp/Tests/courier.sh "$TEST_RUNNER_HARMONIA_PUSHBOX" &
           xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
           iosapp/build.sh --test ui
       - name: The pictures

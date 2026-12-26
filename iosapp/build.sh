@@ -6,6 +6,7 @@
 #   iosapp/build.sh --project      only writes iosapp/Harmonia.xcodeproj, to open in Xcode (and run on your own iPhone)
 #   iosapp/build.sh --test unit    the unit tests; --test ui runs the UI tests (they need a Harmonia to pair with, see
 #                                  Tests/UI). Results: build/ios/unit.xcresult, build/ios/ui.xcresult
+#   iosapp/build.sh --simulator    starts the simulator --run and --test use, and waits until it's up
 #   iosapp/build.sh --archive      build/ios/Harmonia.xcarchive for a real iPhone, not signed for one yet
 #   iosapp/build.sh --ipa          the archive, signed for TestFlight: build/ios/Harmonia.ipa
 #   iosapp/build.sh --testflight   the same, uploaded to TestFlight
@@ -103,6 +104,12 @@ case "$MODE" in
       xcrun simctl install "$SIM" "$OUT/Harmonia.app"
       xcrun simctl launch "$SIM" "$(plutil -extract CFBundleIdentifier raw "$OUT/Harmonia.app/Info.plist")"
     fi
+    ;;
+  --simulator)
+    SIM="$(simulator)"
+    [ -n "$SIM" ] || { echo "No iPhone simulator with iOS 17 or later."; exit 1; }
+    xcrun simctl bootstatus "$SIM" -b >/dev/null
+    echo "Started $SIM"
     ;;
   --test)
     WHAT="${2:-unit}"
