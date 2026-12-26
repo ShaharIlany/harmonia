@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Harmonia</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' width='256' height='256' role='img'%3E%3Ctitle%3EHarmonia%3C/title%3E%3Cstyle%3E.fr%7Bfill:%23202328;stroke:%23202328%7D%40media (prefers-color-scheme:dark)%7B.fr%7Bfill:%23FFFFFF;stroke:%23FFFFFF%7D%7D%3C/style%3E%3Cg stroke-width='9' stroke-linecap='round'%3E%3Cline x1='96.98' y1='65' x2='85.04' y2='189' stroke='%23F25165'/%3E%3Cline x1='109.39' y1='65' x2='102.22' y2='189' stroke='%23F28E2E'/%3E%3Cline x1='121.8' y1='65' x2='119.41' y2='189' stroke='%23F5CA40'/%3E%3Cline x1='134.2' y1='65' x2='136.59' y2='189' stroke='%2348DABF'/%3E%3Cline x1='146.61' y1='65' x2='153.78' y2='189' stroke='%234298EF'/%3E%3Cline x1='159.02' y1='65' x2='170.96' y2='189' stroke='%238968F7'/%3E%3C/g%3E%3Cpath class='fr' stroke-width='6' stroke-linejoin='round' d='M128 218.04C119.28 203.98 106.88 202.71 93.64 198.11C68.74 189.47 43.18 168.62 43.18 140.38C43.18 122.29 50.66 111.54 59.2 98.87C64.61 90.83 70.31 82.81 70.31 72.71C70.31 61.52 63.76 54.89 53.17 54.89C49.36 54.89 46.84 55.4 42.33 57.88C42.17 57.22 41.18 56.78 41.18 53.52C41.18 42.53 50.65 38.6 60.15 38.6C76.97 38.6 87.66 50.4 87.66 68.52C87.66 79.42 83.17 90.6 78.51 100.27C73.93 109.75 67.4 122.72 67.4 133.41C67.4 165.99 104.8 181.5 128 186.88C151.2 181.5 188.6 165.99 188.6 133.41C188.6 122.72 182.07 109.75 177.49 100.27C172.83 90.6 168.34 79.42 168.34 68.52C168.34 50.4 179.03 38.6 195.85 38.6C205.35 38.6 214.82 42.53 214.82 53.52C214.82 56.78 213.83 57.22 213.67 57.88C209.16 55.4 206.64 54.89 202.83 54.89C192.24 54.89 185.69 61.52 185.69 72.71C185.69 82.81 191.39 90.83 196.8 98.87C205.34 111.54 212.82 122.29 212.82 140.38C212.82 168.62 187.26 189.47 162.36 198.11C149.12 202.71 136.72 203.98 128 218.04Z'/%3E%3C/svg%3E">
   <!-- Theme before first paint: harmonia.theme is system | light | dark; system follows the OS live -->
@@ -47,6 +47,8 @@
   <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 4h1a3 3 0 0 1 3 3 3 3 0 0 1 3-3h1M13 20h-1a3 3 0 0 1-3-3 3 3 0 0 1-3 3H5M9 7v10M17 8h3v8h-3"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
   <symbol id="i-lyre" viewBox="0 0 256 256"><g stroke-width="12" stroke-linecap="round"><line x1="96.98" y1="65" x2="85.04" y2="189" stroke="#F25165"/><line x1="109.39" y1="65" x2="102.22" y2="189" stroke="#F28E2E"/><line x1="121.8" y1="65" x2="119.41" y2="189" stroke="#F5CA40"/><line x1="134.2" y1="65" x2="136.59" y2="189" stroke="#48DABF"/><line x1="146.61" y1="65" x2="153.78" y2="189" stroke="#4298EF"/><line x1="159.02" y1="65" x2="170.96" y2="189" stroke="#8968F7"/></g><path fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round" d="M128 218.04C119.28 203.98 106.88 202.71 93.64 198.11C68.74 189.47 43.18 168.62 43.18 140.38C43.18 122.29 50.66 111.54 59.2 98.87C64.61 90.83 70.31 82.81 70.31 72.71C70.31 61.52 63.76 54.89 53.17 54.89C49.36 54.89 46.84 55.4 42.33 57.88C42.17 57.22 41.18 56.78 41.18 53.52C41.18 42.53 50.65 38.6 60.15 38.6C76.97 38.6 87.66 50.4 87.66 68.52C87.66 79.42 83.17 90.6 78.51 100.27C73.93 109.75 67.4 122.72 67.4 133.41C67.4 165.99 104.8 181.5 128 186.88C151.2 181.5 188.6 165.99 188.6 133.41C188.6 122.72 182.07 109.75 177.49 100.27C172.83 90.6 168.34 79.42 168.34 68.52C168.34 50.4 179.03 38.6 195.85 38.6C205.35 38.6 214.82 42.53 214.82 53.52C214.82 56.78 213.83 57.22 213.67 57.88C209.16 55.4 206.64 54.89 202.83 54.89C192.24 54.89 185.69 61.52 185.69 72.71C185.69 82.81 191.39 90.83 196.8 98.87C205.34 111.54 212.82 122.29 212.82 140.38C212.82 168.62 187.26 189.47 162.36 198.11C149.12 202.71 136.72 203.98 128 218.04Z"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
@@ -57,7 +59,8 @@
   <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
 </svg>
-  <div class="app" id="app">
+  <!-- nav-open: the channel list is in front (phones only; app.js). Set from the start, so a phone opens on its list. -->
+  <div class="app nav-open" id="app">
     <aside class="sidebar" id="sidebar">
       <div class="sb-head">
         <svg class="mark" aria-hidden="true"><use href="#i-lyre"/></svg>
@@ -78,12 +81,12 @@
       </nav>
       <div class="sb-foot">
         <div class="usage" id="usage" aria-label="Claude plan usage"></div>
-        <div id="update" class="update-status" hidden></div>
+        <div id="update" class="update-status" data-mac-only hidden></div>
         <div class="cli-banner" id="cli-banner" role="status" hidden></div>
         <div class="me-row">
           <span class="avatar sm" id="me-av" aria-hidden="true"></span>
           <span class="who"><b id="me-name">You</b>
-            <span class="me-status"><button type="button" id="slack-status" class="bridge-status off" title="Talk to your teammates from Slack"></button><button type="button" id="tunnel-status" class="bridge-status off" title="Open a tunnel so an app elsewhere can reach Harmonia's MCP endpoint"></button><button type="button" id="tunnel-domain" class="bridge-status off" hidden></button><span id="cli"></span></span></span>
+            <span class="me-status"><button type="button" id="slack-status" class="bridge-status off" title="Talk to your teammates from Slack"></button><button type="button" id="tunnel-status" class="bridge-status off" data-mac-only title="Open a tunnel so an app elsewhere can reach Harmonia's MCP endpoint"></button><button type="button" id="tunnel-domain" class="bridge-status off" data-mac-only hidden></button><button type="button" id="phones-status" class="bridge-status off" data-mac-only title="Use Harmonia from your iPhone"></button><span id="cli"></span></span></span>
           <label class="btn ghost icon sm notify-pick" title="When Harmonia notifies you">
             <svg class="i"><use href="#i-bell"/></svg>
             <select id="notify-level" aria-label="Notifications">
@@ -93,6 +96,8 @@
             </select>
           </label>
           <button type="button" class="btn ghost icon sm" id="setup-link" title="Setup check and settings" aria-label="Setup check and settings"><svg class="i"><use href="#i-sliders"/></svg></button>
+          <!-- The iOS app's own settings (which Mac, notifications), in the same place (app.js). -->
+          <button type="button" class="btn ghost icon sm" id="native-settings" title="Harmonia on this phone" aria-label="Harmonia on this phone"><svg class="i"><use href="#i-sliders"/></svg></button>
         </div>
       </div>
     </aside>
@@ -102,7 +107,7 @@
       <div class="ch-body">
         <div class="conversation">
           <header class="hdr ch-header">
-            <button type="button" class="btn ghost icon sm menu-btn" id="menu" aria-label="Channels"><svg class="i"><use href="#i-menu"/></svg></button>
+            <button type="button" class="btn ghost icon sm menu-btn" id="menu" data-menu aria-label="Back to the channels"><svg class="i"><use href="#i-left"/></svg><span class="back-count" id="back-count"></span></button>
             <div class="title">
               <div class="l1 ch-name-row">
                 <span class="ch-av" id="ch-av" aria-hidden="true"></span>
@@ -163,6 +168,10 @@
     <main class="main agent-view" id="usage-view" hidden></main>
     <!-- Setup check and settings -->
     <main class="main agent-view" id="setup-view" hidden></main>
+    <!-- Phones: pair an iPhone with this Mac -->
+    <main class="main agent-view" id="phones-view" hidden></main>
+    <!-- A phone's left edge: swiping in from it goes back (app.js) -->
+    <div class="edge" id="edge" aria-hidden="true"></div>
   </div>
 
   <dialog id="tunnel-dialog">
@@ -245,8 +254,8 @@
   <dialog id="viewer" class="viewer" aria-label="Picture">
     <div class="v-top">
       <span class="v-name" id="viewer-name"></span>
-      <button type="button" class="btn sm" data-viewer="open">Open</button>
-      <button type="button" class="btn sm" data-viewer="reveal">Show in Finder</button>
+      <button type="button" class="btn sm" data-viewer="open" data-mac-only>Open</button>
+      <button type="button" class="btn sm" data-viewer="reveal" data-mac-only>Show in Finder</button>
       <button type="button" class="btn icon sm v-x" data-viewer="close" aria-label="Close" title="Close (Esc)"><svg class="i"><use href="#i-x"/></svg></button>
     </div>
     <div class="v-body">
@@ -256,6 +265,7 @@
     </div>
   </dialog>
 
+  <div class="offline" id="offline" role="status" hidden></div>
   <div class="toast" id="toast" role="status" hidden></div>
 
   <script src="/markdown.js"></script>
@@ -264,6 +274,7 @@
   <script src="/transcript.js"></script>
   <script src="/app.js"></script>
   <script src="/plan-usage.js"></script>
+  <script src="/notify-rules.js"></script>
   <script src="/notifications.js"></script>
   <script src="/picture-viewer.js"></script>
   <script src="/feedback.js"></script>
@@ -271,5 +282,6 @@
   <script src="/slack-page.js"></script>
   <script src="/usage-page.js"></script>
   <script src="/setup-page.js"></script>
+  <script src="/phones-page.js"></script>
 </body>
 </html>

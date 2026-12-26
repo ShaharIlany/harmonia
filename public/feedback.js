@@ -1,6 +1,6 @@
 // Feedback on a teammate's message (the dialog; the job it starts is feedback-rules.md).
 (() => {
-  const { S, $, api, byId, quoteHtml, replyTextOf } = window.TeamApp;
+  const { S, $, api, byId, quoteHtml, replyTextOf, enterSends } = window.TeamApp;
 
   // ---------- Feedback ----------
   // Feedback on a teammate's message goes to that teammate as a job: it reviews how its rules led to the message
@@ -26,7 +26,7 @@
   }
   fbText.addEventListener("input", fbGrow);
   fbText.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (enterSends(e)) {
       e.preventDefault();
       $("feedback-form").requestSubmit($("feedback-send"));
     }

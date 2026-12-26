@@ -36,12 +36,12 @@
     const back = window.TeamApp.currentChannel();
     return `
     <header class="ag-header">
-      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Channels"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
       <div class="ag-hero" style="--c:${a.color}">
         <div class="ag-avatar" id="ag-avatar-preview">${a.avatar}</div>
         <div class="ag-hero-text">
           <h1 id="ag-name-preview">${esc(a.name)}</h1>
-          <div class="ag-sub"><span id="ag-role-preview">${esc(a.role)}</span> · <code>${esc(home(a.file))}</code></div>
+          <div class="ag-sub"><span id="ag-role-preview">${esc(a.role)}</span><span data-mac-only> · <code>${esc(home(a.file))}</code></span></div>
         </div>
       </div>
       <div class="row-btns">
@@ -177,7 +177,7 @@
       <div class="card-head"><h2>Chat session</h2>
         <div class="row-btns">
           <button type="button" class="btn" data-ag-reset ${live.sessionId && !live.busyIn ? "" : "disabled"}>Start a fresh session</button>
-          <button type="button" class="btn primary" data-ag-open ${live.sessionId ? "" : "disabled"}>Open in Claude ↗</button>
+          <button type="button" class="btn primary" data-ag-open data-mac-only ${live.sessionId ? "" : "disabled"}>Open in Claude ↗</button>
         </div></div>
       <p class="hint">${esc(a.name)} chats in every channel from this one session in the TeamAgents project, so the conversation carries over and its prompt cache stays warm for an hour between messages. Starting a fresh one doesn't touch jobs or memories.</p>
       <dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
@@ -189,10 +189,10 @@
       const ch = S.channels.find((c) => c.id === j.channelId);
       const live = ((ch && ch.jobs) || []).find((x) => x.id === j.id) || j;
       const [label] = STATUS[live.status] || [live.status];
-      return `<li><button class="s-row" data-open-job="${j.id}" data-ch="${j.channelId}" title="Open in the Claude app">
+      return `<li><button class="s-row" data-open-job="${j.id}" data-ch="${j.channelId}" title="${window.TeamApp.away() ? "What it said and ran" : "Open in the Claude app"}">
         <span class="s-main"><span class="s-title"><span class="tag" style="--c:${a.color}">${esc(a.name)}</span> ${j.kind === "chat" ? "chat" : esc(j.title)} <span class="muted">#${esc(ch ? ch.name : j.channelId)}</span></span>
         <span class="s-sub">${live.status === "running" ? `<span class="s-live"><span class="s-pulse"></span>${esc(live.activity || "starting")}</span>` : `${label.toLowerCase()} · ${ago(live.endedAt || live.startedAt)}`}</span></span>
-        <span class="s-side"><span class="s-open" aria-hidden="true">↗</span></span></button></li>`;
+        <span class="s-side"><span class="s-open" aria-hidden="true">${window.TeamApp.away() ? "›" : "↗"}</span></span></button></li>`;
     }).join("")}</ul>`;
   }
 
@@ -330,7 +330,6 @@
     const t = e.target;
     if (t.closest("[data-back]")) return openChannel(S.current);
     if (t.closest("[data-message]")) return agent && window.TeamApp.openDm(agent.id);
-    if (t.closest("[data-menu]")) return $("app").classList.toggle("nav-open");
     const emoji = t.closest("[data-emoji]");
     if (emoji) {
       $("ag-form").avatar.value = emoji.dataset.emoji;

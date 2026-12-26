@@ -55,7 +55,7 @@
     const range = (n, label) => `<button class="btn${days === n ? " primary" : ""}" data-days="${n}">${label}</button>`;
     return `
     <header class="ag-header">
-      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Channels"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
       <div class="ag-hero">
         <div class="ag-avatar" aria-hidden="true" style="--c:#3fb27f">$</div>
         <div class="ag-hero-text">
@@ -84,7 +84,6 @@
 
   view().addEventListener("click", (e) => {
     const t = e.target;
-    if (t.closest("[data-menu]")) return $("app").classList.toggle("nav-open");
     if (t.closest("[data-back]")) return openChannel(S.current);
     const d = t.closest("[data-days]");
     if (d) {

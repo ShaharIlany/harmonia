@@ -40,12 +40,12 @@
         </div>
         <div class="row-btns">
           ${s.teamUrl ? ext(s.teamUrl, "Open Slack", "btn") : ""}
-          <button class="btn" data-toggle>${s.enabled ? "Turn off" : "Turn on"}</button>
-          <button class="btn danger" data-remove>Remove</button>
+          <button class="btn" data-toggle data-mac-only>${s.enabled ? "Turn off" : "Turn on"}</button>
+          <button class="btn danger" data-remove data-mac-only>Remove</button>
         </div>
       </li></ul>
       ${s.pairCode ? pairHtml(s) : ""}
-      <div class="row-btns">
+      <div class="row-btns" data-mac-only>
         <button class="btn" data-repair>${s.paired ? "Pair someone else" : "New code"}</button>
         ${replacing ? "" : `<button class="btn" data-replace>Replace tokens</button>`}
       </div>
@@ -114,7 +114,7 @@
               <div class="sk-top"><b>${where}</b></div>
               <div class="hint">${ch ? `↔ <a href="#" data-channel="${esc(ch.id)}">${esc(window.TeamApp.chLabel(ch))}</a>` : "its channel is gone"}${l.url ? ` · ${ext(l.url, "Open in Slack")}` : ""}</div>
             </div>
-            <div class="row-btns"><button class="btn" data-unlink="${esc(l.conversationId)}">Unlink</button></div>
+            <div class="row-btns" data-mac-only><button class="btn" data-unlink="${esc(l.conversationId)}">Unlink</button></div>
           </li>`;
         })
         .join("")}</ul>
@@ -297,6 +297,9 @@
 
   function body() {
     const s = slack();
+    // The tokens and the pairing are the Mac's: from a phone this page shows how things stand, and changes nothing.
+    if (window.TeamApp.away())
+      return s.configured ? `${appHtml()}${linksHtml()}${usageHtml()}` : `<section class="card"><h2>Not set up yet</h2><p class="hint">Set Slack up on the Mac: click <b>Slack off</b> at the bottom of Harmonia's sidebar there.</p></section>`;
     return s.configured ? `${s.missingScopes && s.missingScopes.length ? updateHtml(s) : ""}${appHtml()}${matesHtml()}${linksHtml()}${usageHtml()}` : stepsHtml();
   }
 
@@ -304,7 +307,7 @@
     const back = window.TeamApp.currentChannel();
     return `
     <header class="ag-header">
-      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Channels"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
       <div class="ag-hero" style="--c:${TINT}">
         <div class="ag-avatar" aria-hidden="true">#</div>
         <div class="ag-hero-text">
@@ -354,7 +357,6 @@
   view().addEventListener("click", async (e) => {
     const t = e.target;
     if (t.closest("[data-back]")) return openChannel(S.current);
-    if (t.closest("[data-menu]")) return $("app").classList.toggle("nav-open");
     const ch = t.closest("[data-channel]");
     if (ch) return e.preventDefault(), openChannel(ch.dataset.channel);
     if (t.closest("[data-check]")) {
@@ -364,7 +366,7 @@
     if (t.closest("[data-copy-manifest]")) {
       const area = view().querySelector(".sk-manifest");
       const copied = () => toast("Copied. Paste it in the app's App Manifest page.");
-      return navigator.clipboard?.writeText(area.value).then(copied, () => {
+      return window.TeamApp.copyText(area.value).then(copied, () => {
         area.closest("details").open = true;
         area.select();
         document.execCommand("copy") ? copied() : toast("Select the manifest below and copy it.");
@@ -466,7 +468,7 @@
       replacing = false;
       view().innerHTML = page();
       // Did the app's scopes change since (a manifest update and a reinstall)? Quietly asks Slack.
-      if (slack().configured && slack().state === "ready")
+      if (slack().configured && slack().state === "ready" && !window.TeamApp.away())
         api("/api/slack/check", {})
           .then((r) => (window.TeamApp.setSlack(r.slack, r.links), window.TeamApp.renderSlackStatus(), update()))
           .catch(() => {});

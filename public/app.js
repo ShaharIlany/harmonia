@@ -9,7 +9,8 @@
     people: {}, // lowercased name → { name, color, me }
     channels: [],
     current: null,
-    view: "channel", // "channel" | agent id
+    view: "channel", // "channel" | "list" (a phone's home screen) | "slack" | "usage" | "setup" | "phones" | agent id
+    device: null, // { id, name } when the page is served to a paired phone (phones.ts)
     msgs: {}, // channelId → Message[]
     activity: {}, // channelId → { agentId: status }
     unread: {},
@@ -84,6 +85,21 @@
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
     set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
   };
+  // ---------- On a phone ----------
+  // PHONE is the layout: one screen at a time, the channel list first. The same query as style.css, and only the size
+  // counts, so a narrow window on the Mac gets it too. TOUCH is a finger instead of a mouse (an iPad has the wide layout).
+  const PHONE = matchMedia("(max-width: 760px), (max-width: 960px) and (max-height: 500px) and (pointer: coarse)");
+  const TOUCH = matchMedia("(pointer: coarse)");
+  const NATIVE = window.HarmoniaNative?.platform === "ios"; // inside the iOS app
+  const root = document.documentElement;
+  root.classList.toggle("native-ios", NATIVE);
+  /** The page isn't at the Mac: what opens a window there, or changes the Mac itself, is left out (the server refuses it too). */
+  const away = () => NATIVE || !!S.device;
+  const markAway = () => root.classList.toggle("paired-phone", away()); // hides [data-mac-only]
+  markAway();
+  const nativeSettings = () => window.webkit?.messageHandlers?.harmonia?.postMessage({ type: "settings" });
+  $("native-settings").addEventListener("click", nativeSettings);
+
   // Before the app was renamed, these keys started with "team-chat:". Move them over once.
   try {
     for (const k of Object.keys(localStorage)) {
@@ -96,7 +112,7 @@
   // Pinned and muted channels, and unread counts, are this Mac's choices: kept in the page's storage.
   const storedSet = (k) => {
     const set = new Set(JSON.parse(store.get(k) || "[]"));
-    return { has: (id) => set.has(id), toggle: (id) => (set.has(id) ? set.delete(id) : set.add(id), store.set(k, JSON.stringify([...set]))) };
+    return { list: () => [...set], has: (id) => set.has(id), toggle: (id) => (set.has(id) ? set.delete(id) : set.add(id), store.set(k, JSON.stringify([...set]))) };
   };
   const pinned = storedSet("harmonia:pinned");
   const muted = storedSet("harmonia:muted");
@@ -126,7 +142,10 @@
   const dmWith = (agentId) => S.channels.find((c) => c.dm === agentId);
 
   async function api(path, body) {
-    const res = await fetch(path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined);
+    // The browser's own words for "no answer" ("Load failed") say nothing useful.
+    const res = await fetch(path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined).catch(() => {
+      throw new Error(away() ? "Can't reach your Mac." : "Harmonia isn't answering.");
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || res.statusText);
     return data;
@@ -179,13 +198,14 @@
       const last = S.previews[c.id];
       // Channels you're working in show their last message under the name; the rest are one line. Typing never changes a
       // row's height (rows below would jump): a two-line row shows it in its second line, a one-line row in place of the time.
-      const tall = c.status === "inProgress" || c.status === "waiting";
+      // On a phone the list is the home screen, and every row has two lines.
+      const tall = PHONE.matches || c.status === "inProgress" || c.status === "waiting";
       const typing = !tall && Object.keys(S.activity[c.id] || {}).length;
       const task = c.task ? ` <span class="badge mono" title="ClickUp ${esc(c.task.id)}">${esc(c.task.id)}</span>` : "";
       const name = tall
         ? `<span class="two"><span class="nm"><span>${esc(c.name)}</span>${task}</span><span class="sub">${previewHtml(c)}</span></span>`
         : `<span class="lbl">${esc(c.name)}</span>${task}`;
-      return `<li><button data-ch="${c.id}" class="row ${tall ? "tall" : ""} ${active ? "active" : ""} ${n ? "has-unread" : ""} ${c.status === "archived" ? "archived" : ""}" aria-haspopup="menu">
+      return `<li><button data-ch="${c.id}" class="row ${tall ? "tall" : ""} ${active ? "active" : ""} ${n ? "has-unread" : ""} ${c.status === "archived" ? "archived" : ""}" style="--c:${chColor(c)}" aria-haspopup="menu">
         ${ic(archived ? "archive" : "hash", "sm hash")}${name}<span class="meta ${typing ? "busy" : ""}">${typing ? "typing…" : last && !n ? listTime(last.ts) : ""}</span>
         ${muted.has(c.id) ? `<span class="flag" title="Muted">${ic("bell-off", "xs")}</span>` : ""}${pinned.has(c.id) ? `<span class="flag" title="Pinned">${ic("pin", "xs")}</span>` : ""}${n ? `<span class="unread ${muted.has(c.id) ? "muted" : ""}">${n}</span>` : ""}</button></li>`;
     };
@@ -224,7 +244,9 @@
         const active = (S.view === "channel" && c && c.id === S.current) || S.view === t.id;
         const meta = typing ? "typing…" : busy.has(t.id) ? "in a job" : last && !n ? listTime(last.ts) : "";
         return `<li><button class="row person ${active ? "active" : ""} ${n ? "has-unread" : ""}" style="--c:${t.color}" data-person="${t.id}" title="Message ${esc(t.name)} (${esc(t.role)})" aria-haspopup="menu">
-          <span class="avatar xs">${t.avatar}<span class="presence ${busy.has(t.id) || typing ? "busy" : ""}"></span></span><span class="lbl">${esc(t.name)}</span>
+          <span class="avatar xs">${t.avatar}<span class="presence ${busy.has(t.id) || typing ? "busy" : ""}"></span></span>${PHONE.matches
+            ? `<span class="two"><span class="nm"><span>${esc(t.name)}</span></span><span class="sub">${last && last.text ? previewHtml(c) : esc(t.role)}</span></span>`
+            : `<span class="lbl">${esc(t.name)}</span>`}
           <span class="meta ${busy.has(t.id) || typing ? "busy" : ""}">${meta}</span>${c && muted.has(c.id) ? `<span class="flag" title="Muted">${ic("bell-off", "xs")}</span>` : ""}${n ? `<span class="unread ${c && muted.has(c.id) ? "muted" : ""}">${n}</span>` : ""}</button></li>`;
       })
       .join("");
@@ -265,17 +287,16 @@
     }
     return openChannel(c.id);
   }
-  $("menu").addEventListener("click", () => $("app").classList.toggle("nav-open"));
 
   // ---------- Claude CLI sign-in ----------
   function renderCli() {
     const c = S.cli;
     const out = !!c && !c.loggedIn;
     $("cli-banner").hidden = !out;
-    $("cli-banner").innerHTML = out ? `<span><span class="dot bad" aria-hidden="true"></span>Claude Code is signed out</span><button type="button" class="btn outline sm" data-cli-login>Quick login</button>` : "";
+    $("cli-banner").innerHTML = out ? `<span><span class="dot bad" aria-hidden="true"></span>Claude Code is signed out${away() ? " on your Mac. Sign in there." : ""}</span><button type="button" class="btn outline sm" data-cli-login data-mac-only>Quick login</button>` : "";
     if (!c || out) return ($("cli").innerHTML = "");
     const until = c.expiresAt ? new Date(c.expiresAt).toLocaleDateString([], { day: "numeric", month: "short" }) : "";
-    $("cli").innerHTML = `<span title="Claude CLI signed in${until ? ` until ${until}` : ""}">CLI signed in</span>
+    $("cli").innerHTML = away() ? "" : `<span title="Claude CLI signed in${until ? ` until ${until}` : ""}">CLI signed in</span>
           <button type="button" class="cli-btn relogin" data-cli-login title="Sign in again">Re-login</button>`;
   }
   let loginPoll;
@@ -283,7 +304,7 @@
     try {
       S.cli = await api(`/api/cli-auth${fresh ? "?fresh" : ""}`);
     } catch {
-      S.cli = { loggedIn: false };
+      S.cli = away() ? null : { loggedIn: false }; // from a phone, no answer says nothing about the sign-in
     }
     renderCli();
     return S.cli;
@@ -343,7 +364,7 @@
       body = `<div class="text" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}</div>`;
       if (m.kind === "status") body = `<div class="text status-update" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}</div>`;
       if (m.kind === "error") {
-        const fix = AUTH_ERROR.test(m.text) && !/thinking|signature/i.test(m.text) ? `<button class="btn default sm" data-cli-login>Quick login to Claude CLI</button>` : "";
+        const fix = AUTH_ERROR.test(m.text) && !/thinking|signature/i.test(m.text) ? `<button class="btn default sm" data-cli-login data-mac-only>Quick login to Claude CLI</button>` : "";
         const again = t && !(m.meta && m.meta.retried) ? `<button class="btn outline sm" data-retry="${m.id}">${ic("refresh", "sm")}Try again</button>` : "";
         if (fix || again) body += `<div class="err-action">${fix}${again}</div>`;
       }
@@ -390,7 +411,17 @@
       <span class="f-info"><span class="f-name" dir="auto">${esc(f.name)}</span><span class="f-sub">${fileSize(f.size)} · ${esc(fileKind(f.name, f.type).label)}</span></span></button>`;
     return `<div class="files">${pics.length ? `<div class="f-pics" data-cols="${cols}">${pics.map(pic).join("")}</div>` : ""}${docs.map(doc).join("")}</div>`;
   }
-  const fileAction = (chId, id, action) => api(`${fileUrl(chId, id)}/${action}`, {}).catch((err) => toast(err.message));
+  /** Opens a file in its app, or shows it in the Finder. A phone has neither the Mac's apps nor its Finder: it gets the file. */
+  const fileAction = (chId, id, action) => away() ? saveFile(chId, id) : api(`${fileUrl(chId, id)}/${action}`, {}).catch((err) => toast(err.message));
+
+  function saveFile(chId, id) {
+    const a = document.createElement("a");
+    a.href = fileUrl(chId, id);
+    a.download = (S.msgs[chId] || []).flatMap((m) => (m.meta && m.meta.files) || []).find((f) => f.id === id)?.name || "";
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
 
   /** The line under a message: who the channel's Mozart (or, when it couldn't answer, a rule) woke after it, and who just reacted. */
   function routedHtml(meta) {
@@ -589,7 +620,7 @@
       </div>
       <div class="job-f"><span class="grow">${when}</span>
         <button class="btn outline sm" data-transcript="${j.id}" data-ch="${ch.id}" title="What this job said and ran, live">${ic("panel", "sm")}Transcript</button>
-        <button class="btn outline sm" data-open-job="${j.id}" data-ch="${ch.id}" ${run ? `disabled title="${OPEN_WHEN_DONE}"` : ""}>${ic("ext", "sm")}Open in Claude</button>
+        <button class="btn outline sm" data-mac-only data-open-job="${j.id}" data-ch="${ch.id}" ${run ? `disabled title="${OPEN_WHEN_DONE}"` : ""}>${ic("ext", "sm")}Open in Claude</button>
         ${run ? `<button class="btn outline sm" data-stop-job="${j.id}">${ic("stop", "sm")}Stop</button>` : ""}
       </div>
     </div>`;
@@ -723,7 +754,11 @@
   menuEl.className = "menu";
   menuEl.setAttribute("role", "menu");
   menuEl.hidden = true;
-  document.body.append(menuEl);
+  // On a phone a menu is a sheet at the bottom, and this lies under it: a tap outside closes the menu and nothing else.
+  const menuBack = document.createElement("div");
+  menuBack.className = "menu-back";
+  menuBack.addEventListener("click", () => closeMenu(false));
+  document.body.append(menuBack, menuEl);
   let menuItems = [], menuReturn = null;
 
   function openMenu(items, at, from) {
@@ -773,15 +808,29 @@
       closeMenu();
     }
   });
-  document.addEventListener("mousedown", (e) => !menuEl.contains(e.target) && closeMenu(false), true);
+  document.addEventListener("mousedown", (e) => !menuEl.contains(e.target) && e.target !== menuBack && closeMenu(false), true);
   window.addEventListener("blur", () => closeMenu(false));
   window.addEventListener("resize", () => closeMenu(false));
-  document.addEventListener("scroll", () => closeMenu(false), true);
+  document.addEventListener("scroll", (e) => e.target !== menuEl && closeMenu(false), true); // a long menu scrolls itself
   const atButton = (b) => {
     const r = b.getBoundingClientRect();
     return { x: r.left, y: r.bottom + 4 };
   };
-  const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(`${what} copied.`), () => toast("Couldn't copy."));
+  /** The clipboard API exists only on localhost and https, and a phone gets the page from the Mac over plain http. */
+  async function copyText(text) {
+    if (navigator.clipboard) return navigator.clipboard.writeText(text);
+    const t = document.createElement("textarea");
+    t.value = text;
+    t.readOnly = true; // no keyboard
+    t.className = "copy-from";
+    document.body.append(t);
+    t.select();
+    t.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    t.remove();
+    if (!ok) throw new Error("Couldn't copy.");
+  }
+  const copy = (text, what) => copyText(text).then(() => toast(`${what} copied.`), () => toast("Couldn't copy."));
   const QUICK = ["👍", "❤️", "😂", "😮", "🙏", "✅"];
 
   function messageMenu(m) {
@@ -796,15 +845,16 @@
       !archived && { label: t ? `Reply to ${t.name}` : "Reply", icon: "reply", run: () => setReply(m) },
       t && !archived && { label: `Feedback for ${t.name}…`, icon: "pen", run: () => window.Feedback.open(m) },
       m.text && { label: "Copy text", icon: "copy", run: () => copy(m.text, "Text") },
+      m.text && TOUCH.matches && { label: "Select text", icon: "text", run: () => selectText(m.id) },
       files.length && { sep: true },
       files.length === 1 && { label: `Open ${files[0].name}`, icon: "ext", run: () => fileAction(ch.id, files[0].id, "open") },
-      ...files.map((f) => ({ label: files.length === 1 ? "Show in Finder" : `Show ${f.name} in Finder`, icon: "folder", run: () => fileAction(ch.id, f.id, "reveal") })),
+      ...(away() ? [] : files).map((f) => ({ label: files.length === 1 ? "Show in Finder" : `Show ${f.name} in Finder`, icon: "folder", run: () => fileAction(ch.id, f.id, "reveal") })),
       files.length && { sep: true },
       m.meta?.replyTo && { label: "Show the quoted message", icon: "up", run: () => gotoMessage(m.meta.replyTo.id) },
       m.kind === "error" && t && !m.meta?.retried && !archived && { label: "Try again", icon: "refresh", run: () => api(`/api/channels/${S.current}/retry`, { messageId: m.id }).catch((err) => toast(err.message)) },
       job && { sep: true },
       job && { label: `Transcript of ${job.id}`, icon: "panel", run: () => openTranscript(ch.id, job.id) },
-      job && { label: `Open ${job.id} in Claude`, icon: "ext", disabled: job.status === "running", run: () => openJobSession(ch.id, job.id) },
+      job && !away() && { label: `Open ${job.id} in Claude`, icon: "ext", disabled: job.status === "running", run: () => openJobSession(ch.id, job.id) },
       job && job.status === "running" && { label: `Stop ${job.id}`, icon: "stop", danger: true, run: () => api(`/api/channels/${S.current}/stop-job`, { jobId: job.id }).then((r) => toast(r.message), (err) => toast(err.message)) },
       t && { sep: true },
       t && !archived && { label: `Message @${t.name}`, icon: "at", run: () => mentionInComposer(t) },
@@ -816,22 +866,36 @@
 
   function channelMenu(c) {
     const t = dmMate(c);
-    if (c.dm) return [
-      t && { label: `${t.name}'s settings and memory`, icon: "sliders", run: () => openAgent(t.id) },
-      { label: muted.has(c.id) ? "Unmute notifications" : "Mute notifications", icon: muted.has(c.id) ? "🔔" : "🔕", run: () => (muted.toggle(c.id), renderSidebar(), updateTitle()) },
-      { sep: true },
+    // The Mac's folder is no use on a phone.
+    const folder = away() ? [] : [
       { label: "Open the folder in Finder", icon: "folder", run: () => api(`/api/channels/${c.id}/open-folder`, {}).catch((err) => toast(err.message)) },
       { label: "Copy the folder path", icon: "copy", run: () => copy(c.cwd, "Path") },
+    ];
+    // A phone's header has no room for every button, so its menu has them too.
+    const here = PHONE.matches && S.view === "channel" && c.id === S.current;
+    const waiting = here && (S.msgs[c.id] || []).filter(isWaiting).length;
+    const panels = here ? [
+      { label: `Waiting on you${waiting ? ` (${waiting})` : ""}`, icon: "shield", run: () => $("toggle-asks").click() }, // the header's button, which phones hide when nothing waits
+      { label: "Sessions and jobs", icon: "panel", run: () => setSessionsOpen(true) },
+      { sep: true },
+    ] : [];
+    if (c.dm) return [
+      ...panels,
+      t && { label: `${t.name}'s settings and memory`, icon: "sliders", run: () => openAgent(t.id) },
+      { label: muted.has(c.id) ? "Unmute notifications" : "Mute notifications", icon: muted.has(c.id) ? "bell" : "bell-off", run: () => toggleMuted(c.id) },
+      folder.length && { sep: true },
+      ...folder,
     ];
     const st = (id, label) => ({ label, checked: (c.status || "") === id, run: () => setStatus(c, id) });
     // The mark is on the channel's own choice, or on the machine's default when it has none.
     const pm = (id, label) => ({ label, checked: (c.permissionMode || S.defaultPermissionMode) === id, run: () => setPermissionMode(c, id) });
     const n = S.unread[c.id] || 0;
     return [
-      { label: "Open", icon: "msg", run: () => openChannel(c.id) },
-      n ? { label: "Mark as read", icon: "check", run: () => ((S.unread[c.id] = 0), unreadChanged()) } : { label: "Mark as unread", icon: "circle", run: () => ((S.unread[c.id] = 1), unreadChanged()) },
+      ...panels,
+      !here && { label: "Open", icon: "msg", run: () => openChannel(c.id) },
+      markItem(c.id, n),
       { label: pinned.has(c.id) ? "Unpin" : "Pin to the top", icon: "pin", run: () => (pinned.toggle(c.id), renderSidebar()) },
-      { label: muted.has(c.id) ? "Unmute notifications" : "Mute notifications", icon: muted.has(c.id) ? "🔔" : "🔕", run: () => (muted.toggle(c.id), renderSidebar(), updateTitle()) },
+      { label: muted.has(c.id) ? "Unmute notifications" : "Mute notifications", icon: muted.has(c.id) ? "bell" : "bell-off", run: () => toggleMuted(c.id) },
       { sep: true },
       { head: "Status" },
       st("inProgress", "In progress"),
@@ -844,10 +908,9 @@
       pm("acceptEdits", "Edit files freely, ask before commands"),
       pm("ask", "Ask before edits and commands"),
       { sep: true },
-      c.task && { label: `Open ${c.task.id} in Chrome`, icon: "ext", run: () => openTask(c) },
+      c.task && { label: `Open ${c.task.id} in ${away() ? "ClickUp" : "Chrome"}`, icon: "ext", run: () => openTask(c) },
       { label: c.task ? "Change the ClickUp task…" : "Add a ClickUp task…", icon: "tag", run: () => editTask(c) },
-      { label: "Open the folder in Finder", icon: "folder", run: () => api(`/api/channels/${c.id}/open-folder`, {}).catch((err) => toast(err.message)) },
-      { label: "Copy the folder path", icon: "copy", run: () => copy(c.cwd, "Path") },
+      ...folder,
       { sep: true },
       c.status === "archived" ? { label: "Unarchive", icon: "archive", run: () => setStatus(c, "") } : { label: "Archive", icon: "archive", run: () => setStatus(c, "archived") },
     ];
@@ -861,11 +924,11 @@
     return [
       { label: `Message ${t.name}`, icon: "msg", run: () => openDm(t.id) },
       ch && !ch.dm && ch.status !== "archived" && { label: `Message @${t.name} in #${ch.name}`, icon: "at", run: () => (S.view !== "channel" ? openChannel(ch.id) : Promise.resolve()).then(() => mentionInComposer(t)) },
-      dm && (n ? { label: "Mark as read", icon: "check", run: () => ((S.unread[dm.id] = 0), unreadChanged()) } : { label: "Mark as unread", icon: "circle", run: () => ((S.unread[dm.id] = 1), unreadChanged()) }),
-      dm && { label: muted.has(dm.id) ? "Unmute notifications" : "Mute notifications", icon: muted.has(dm.id) ? "🔔" : "🔕", run: () => (muted.toggle(dm.id), renderSidebar(), updateTitle()) },
+      dm && markItem(dm.id, n),
+      dm && { label: muted.has(dm.id) ? "Unmute notifications" : "Mute notifications", icon: muted.has(dm.id) ? "bell" : "bell-off", run: () => toggleMuted(dm.id) },
       { sep: true },
       { label: "Settings and memory", icon: "sliders", run: () => openAgent(t.id) },
-      { label: "Open the chat session in Claude", icon: "ext", disabled: !sid, run: () => openAgentSession(t.id) },
+      !away() && { label: "Open the chat session in Claude", icon: "ext", disabled: !sid, run: () => openAgentSession(t.id) },
     ];
   }
 
@@ -899,27 +962,54 @@
     e.preventDefault();
     openMenu(found[0], { x: e.clientX, y: e.clientY }, found[1]);
   });
-  // Phones have no hover and no right-click: a long press on a message opens its menu.
-  let pressTimer;
-  $("messages").addEventListener(
-    "touchstart",
-    (e) => {
-      const bubble = e.target.closest(".bubble");
-      clearTimeout(pressTimer);
-      if (!bubble || e.touches.length > 1 || e.target.closest("a, button, textarea, input, summary")) return;
+  // Phones have no hover and no right-click: a long press on a message, a channel or a teammate opens its menu.
+  let press; // { timer, x, y, opened } while a finger is down
+  const endPress = () => (clearTimeout(press?.timer), (press = undefined));
+  function longPress(root, selector) {
+    root.addEventListener("touchstart", (e) => {
+      endPress();
+      const on = e.target.closest(selector);
+      // Links keep the system's menu, and a card's buttons are for tapping. A picture or a file is part of its message.
+      if (!on || e.touches.length > 1 || e.target.closest("a, .btn, .cli-btn, textarea, input, summary, .selecting")) return;
       const { clientX: x, clientY: y } = e.touches[0];
-      pressTimer = setTimeout(() => {
-        const found = menuFor(bubble);
-        if (found && menuEl.hidden) openMenu(found[0], { x, y }, found[1]);
-      }, 500);
-    },
-    { passive: true },
-  );
-  for (const ev of ["touchend", "touchmove", "touchcancel"]) $("messages").addEventListener(ev, () => clearTimeout(pressTimer), { passive: true });
+      const mine = (press = { x, y });
+      mine.timer = setTimeout(() => {
+        const found = menuFor(on);
+        if (!found || !menuEl.hidden) return;
+        mine.opened = true;
+        openMenu(found[0], { x, y }, found[1]);
+      }, 450);
+    }, { passive: true });
+    // A finger is never quite still: only a real move is a scroll.
+    root.addEventListener("touchmove", (e) => press && Math.hypot(e.touches[0].clientX - press.x, e.touches[0].clientY - press.y) > 10 && endPress(), { passive: true });
+    root.addEventListener("touchend", (e) => {
+      if (press?.opened) e.preventDefault(); // no click after it: that would close the menu, or open what was pressed
+      endPress();
+    });
+    root.addEventListener("touchcancel", endPress, { passive: true });
+  }
+  longPress($("messages"), ".bubble");
+  longPress($("channels"), "[data-ch]");
+  longPress($("people"), "[data-person]");
+  /** Text in a bubble can't be selected by touch (a press opens the menu) until you ask for it. */
+  function selectText(id) {
+    const bubble = document.querySelector(`.msg[data-id="${CSS.escape(id)}"] .bubble`);
+    if (!bubble) return;
+    bubble.classList.add("selecting");
+    getSelection().selectAllChildren(bubble.querySelector(".text:not(.reply-quote .text)") || bubble);
+    const done = (e) => {
+      if (bubble.contains(e.target)) return;
+      document.removeEventListener("pointerdown", done, true);
+      bubble.classList.remove("selecting");
+      getSelection().removeAllRanges();
+    };
+    document.addEventListener("pointerdown", done, true);
+  }
   // ⌘K: the channel search.
-  document.addEventListener("keydown", (e) => {
+  document.addEventListener("keydown", async (e) => {
     if (e.key === "k" && (e.metaKey || e.ctrlKey) && !e.altKey) {
       e.preventDefault();
+      if (PHONE.matches && S.view !== "list" && !(await goHome())) return;
       $("search").focus();
       $("search").select();
     }
@@ -982,6 +1072,7 @@
     if (fb) return window.Feedback.open((S.msgs[S.current] || []).find((x) => x.id === fb.dataset.feedback));
     const rp = e.target.closest("[data-reply]");
     if (rp) return setReply((S.msgs[S.current] || []).find((x) => x.id === rp.dataset.reply));
+    if (e.target.closest("[data-load-again]")) return openChannel(S.current);
     const go = e.target.closest("[data-goto]");
     if (go) return gotoMessage(go.dataset.goto);
     const goOn = e.target.closest("[data-continue]");
@@ -1039,11 +1130,11 @@
     const stats = s.sessionId && s.turns
       ? `<span class="ctx">${s.context ? `${kTok(s.context)} context · ` : ""}${cache !== null ? `${cache}% cached · ` : ""}${s.turns} turn${s.turns === 1 ? "" : "s"}</span>`
       : "";
-    return `<li><button class="sess" style="--c:${t.color}" data-open-session="${s.agentId}" ${s.sessionId ? `title="Open ${esc(t.name)}'s session in the Claude app"` : "disabled"}>
+    return `<li><button class="sess" style="--c:${t.color}" data-open-session="${s.agentId}" ${s.sessionId && !away() ? `title="Open ${esc(t.name)}'s session in the Claude app"` : "disabled"}>
       <span class="avatar sm">${t.avatar}${s.busyIn ? `<span class="presence busy"></span>` : ""}</span>
       <span class="two"><b><span>${esc(t.name)}</span>${s.busyIn ? `<span class="dot pulse"></span>` : ""}</b>
         <span class="sub">${status}${waiting}</span>${stats}</span>
-      ${s.sessionId ? ic("ext", "xs") : ""}
+      ${s.sessionId && !away() ? ic("ext", "xs") : ""}
     </button></li>`;
   }
 
@@ -1054,11 +1145,12 @@
     const status = j.status === "running"
       ? `<span class="live">${esc(j.activity || "starting")}</span>`
       : `<span>${label.toLowerCase()} · ${ago(j.endedAt || j.startedAt)}</span>`;
-    return `<li class="sess-li"><button class="btn ghost icon sm sess-tx" data-transcript="${j.id}" data-ch="${ch.id}" title="Transcript of ${esc(j.id)}" aria-label="Transcript of ${esc(j.id)}">${ic("panel", "xs")}</button><button class="sess" style="--c:${t.color}" data-open-job="${j.id}" data-ch="${ch.id}" title="${j.status === "running" ? OPEN_WHEN_DONE : "Open in the Claude app"}">
+    // On a phone the row itself opens the transcript (there is no Claude app to open), so it needs no second button.
+    return `<li class="sess-li">${away() ? "" : `<button class="btn ghost icon sm sess-tx" data-transcript="${j.id}" data-ch="${ch.id}" title="Transcript of ${esc(j.id)}" aria-label="Transcript of ${esc(j.id)}">${ic("panel", "xs")}</button>`}<button class="sess" style="--c:${t.color}" data-open-job="${j.id}" data-ch="${ch.id}" title="${away() ? "What it said and ran" : j.status === "running" ? OPEN_WHEN_DONE : "Open in the Claude app"}">
       <span class="avatar sm">${t.avatar}</span>
       <span class="two"><b><span>${j.kind === "chat" ? esc(chLabel(ch)) : esc(j.title)}</span></b>
         <span class="sub">${j.kind === "job" ? `<span class="badge mono">${esc(j.id)}</span>` : "<span>chat</span>"} · ${esc(t.name)} · ${status}</span></span>
-      ${ic("ext", "xs")}
+      ${ic(away() ? "right" : "ext", "xs")}
     </button></li>`;
   }
 
@@ -1079,7 +1171,7 @@
       ${jobs.length ? "" : `<p class="s-empty">No jobs yet. When a teammate starts one, its Claude Code session shows up here.</p>`}
       ${live.length ? `<div class="group-h"><span class="dot pulse"></span>Running</div><ul>${live.map((j) => jobRow(j, ch)).join("")}</ul>` : ""}
       ${rest.length ? `<div class="group-h">Recent</div><ul>${rest.map((j) => jobRow(j, ch)).join("")}</ul>` : ""}
-      <p class="s-hint">Each teammate chats in every channel from one session in the TeamAgents project, and does the real work in job sessions. Click one to open it in the Claude app; a running job opens once it ends.</p>
+      <p class="s-hint">Each teammate chats in every channel from one session in the TeamAgents project, and does the real work in job sessions. ${away() ? "Tap a job to read what it said and ran." : "Click one to open it in the Claude app; a running job opens once it ends."}</p>
       </div>`;
   }
 
@@ -1105,6 +1197,7 @@
     const s = e.target.closest("[data-open-session]");
     if (s) return openAgentSession(s.dataset.openSession);
     const o = e.target.closest("[data-open-job]");
+    if (o && away()) return void (S.view === "channel" ? Promise.resolve() : openChannel(o.dataset.ch)).then(() => S.view === "channel" && openTranscript(o.dataset.ch, o.dataset.openJob));
     if (o) return openJobSession(o.dataset.ch, o.dataset.openJob);
     const st = e.target.closest("[data-stop-job]");
     if (st) {
@@ -1123,7 +1216,7 @@
     $("transcript").hidden = false;
     $("app").classList.add("transcript-open");
     const url = `/transcript.html?ch=${encodeURIComponent(ch)}&job=${encodeURIComponent(job)}`;
-    tx = { ch, job, view: window.mountTranscript($("transcript"), { ch, job, onClose: closeTranscript, onPopout: () => window.open(url, "_blank", "noopener") }) };
+    tx = { ch, job, view: window.mountTranscript($("transcript"), { ch, job, onClose: closeTranscript, onPopout: away() ? undefined : () => window.open(url, "_blank", "noopener") }) };
   }
   function closeTranscript() {
     if (!tx) return;
@@ -1139,7 +1232,7 @@
   function setSessionsOpen(open, remember = true) {
     $("app").classList.toggle("sessions-closed", !open);
     $("toggle-sessions").setAttribute("aria-pressed", String(open));
-    if (remember) store.set("harmonia:sessions", open ? "1" : "0");
+    if (remember && !PHONE.matches) store.set("harmonia:sessions", open ? "1" : "0"); // on a phone it covers the chat: never reopened by itself
   }
   $("sessions").addEventListener("click", (e) => {
     if (e.target.closest("[data-sessions-close]")) setSessionsOpen(false);
@@ -1282,7 +1375,7 @@
     $("app").classList.toggle("asks-open", open);
     $("toggle-asks").setAttribute("aria-pressed", String(open));
     $("toggle-sessions").setAttribute("aria-pressed", String(!open && !$("app").classList.contains("sessions-closed")));
-    if (remember) store.set("harmonia:asks", open ? "1" : "0");
+    if (remember && !PHONE.matches) store.set("harmonia:asks", open ? "1" : "0");
     asksDrawn = "";
     renderAsks();
   }
@@ -1340,7 +1433,7 @@
   $("asks").addEventListener("keydown", (e) => {
     const id = e.target.dataset.draft;
     if (id && composerLists.onKey(e, e.target)) return;
-    if (id && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    if (id && enterSends(e)) {
       e.preventDefault();
       // In a split message Enter goes to the next question's box; the last box, or Cmd/Ctrl+Enter, sends.
       const [mid, n] = id.split(":");
@@ -1403,24 +1496,117 @@
     return new Promise((resolve) => d.addEventListener("close", () => resolve(d.returnValue || "keep"), { once: true }));
   }
 
+  let pageFrom = "list"; // what was in front when a page (a teammate, Slack, usage, setup) opened: Back returns to it
   function showView(view) {
     if (view !== "channel") closeTranscript();
+    if (view !== "channel" && (S.view === "channel" || S.view === "list")) pageFrom = S.view;
     S.view = view;
     $("channel-view").hidden = view !== "channel";
-    $("agent-view").hidden = view === "channel" || view === "slack" || view === "usage" || view === "setup";
+    $("agent-view").hidden = view === "channel" || view === "slack" || view === "usage" || view === "setup" || view === "phones";
     $("slack-view").hidden = view !== "slack";
     $("usage-view").hidden = view !== "usage";
     $("setup-view").hidden = view !== "setup";
+    $("phones-view").hidden = view !== "phones";
+    $("phones-status").setAttribute("aria-current", view === "phones" ? "page" : "false");
     $("setup-link").setAttribute("aria-current", view === "setup" ? "page" : "false");
     $("app").classList.remove("nav-open");
     renderSidebar();
     renderSlackStatus();
   }
 
+  /** A phone's home screen: the channel list, in front of everything. False if you chose to stay on a page with edits. */
+  async function goHome() {
+    if (!(await canLeave())) return false;
+    closeTranscript();
+    document.activeElement?.blur(); // the keyboard goes with the composer
+    S.view = "list";
+    $("app").classList.add("nav-open");
+    renderSidebar();
+    renderSlackStatus();
+    return true;
+  }
+  /** Back, one step: a panel over the chat, then the chat or a page, then the list. */
+  function goBack() {
+    if (S.view !== "channel") return pageFrom === "channel" ? openChannel(S.current) : goHome();
+    if (tx) return closeTranscript();
+    if (!$("asks").hidden || !$("app").classList.contains("sessions-closed")) return closePanels();
+    return goHome();
+  }
+  document.addEventListener("click", (e) => e.target.closest("[data-menu]") && goBack()); // every page's back button
+
+  // Swiping in from the left edge goes back, as in any iPhone app. The chat follows the finger, with the list behind it.
+  {
+    const edge = $("edge"), app = $("app");
+    let from;
+    edge.addEventListener("touchstart", (e) => {
+      const t = e.touches[0];
+      from = e.touches.length === 1 && { x: t.clientX, at: e.timeStamp, dx: 0, home: S.view !== "channel" ? pageFrom === "list" : !tx && $("asks").hidden && app.classList.contains("sessions-closed") };
+    }, { passive: true });
+    edge.addEventListener("touchmove", (e) => {
+      if (!from) return;
+      e.preventDefault();
+      from.dx = Math.max(0, e.touches[0].clientX - from.x);
+      if (!from.home) return;
+      app.classList.add("dragging");
+      app.style.setProperty("--drag", `${from.dx}px`);
+    });
+    const end = (e) => {
+      const go = from && e.type === "touchend" && (from.dx > innerWidth / 3 || (from.dx > 40 && from.dx / (e.timeStamp - from.at) > 0.4));
+      from = undefined;
+      app.classList.remove("dragging");
+      if (go) goBack();
+    };
+    edge.addEventListener("touchend", end);
+    edge.addEventListener("touchcancel", end);
+  }
+
+  // The window went from a phone's size to a wider one, or back (an iPad's split view, a turned phone, the Mac's window).
+  PHONE.addEventListener("change", () => {
+    if (!S.current) return;
+    if (PHONE.matches) (setSessionsOpen(false, false), setAsksOpen(false, false));
+    else {
+      restorePanels();
+      if (S.view === "list") return openChannel(S.current);
+    }
+    renderSidebar();
+  });
+  /** Your last choice wins; with none, sessions open when there's room for them beside the chat. */
+  function restorePanels() {
+    const saved = store.get("harmonia:sessions");
+    setSessionsOpen(!PHONE.matches && (saved ? saved === "1" : innerWidth > 1100), false);
+    setAsksOpen(!PHONE.matches && store.get("harmonia:asks") === "1", false);
+  }
+
+  /** A channel's messages, fetched the first time you open it. What arrives meanwhile is added to them. */
+  const loads = {}; // channelId → { late: what came in while it loads, done: the fetch }
+  function loadMessages(id) {
+    if (S.msgs[id]) return Promise.resolve();
+    if (loads[id]) return loads[id].done;
+    const late = [];
+    const done = api(`/api/channels/${id}/messages`)
+      .then((list) => {
+        for (const m of late) {
+          const i = list.findIndex((x) => x.id === m.id);
+          if (i >= 0) list[i] = m;
+          else list.push(m);
+        }
+        S.msgs[id] = list;
+      })
+      .finally(() => delete loads[id]);
+    loads[id] = { late, done };
+    return done;
+  }
+
   async function openChannel(id) {
     if (!(await canLeave())) return;
+    // From a notification: a channel made while the page was out of touch.
+    if (!S.channels.some((c) => c.id === id)) {
+      await api("/api/state").then(applyState, (err) => toast(err.message));
+      if (!S.channels.some((c) => c.id === id)) return toast("That channel isn't here any more.");
+    }
     if (S.current !== id && replyTo) setReply(null);
     if (tx && tx.ch !== id) closeTranscript();
+    if (PHONE.matches) (setSessionsOpen(false), setAsksOpen(false)); // they'd cover the chat
     S.current = id;
     S.unread[id] = 0;
     saveUnread();
@@ -1432,7 +1618,18 @@
     renderStatus();
     renderTask();
     renderAttachBar();
-    if (!S.msgs[id]) S.msgs[id] = await api(`/api/channels/${id}/messages`);
+    if (!S.msgs[id]) {
+      // A phone may wait a moment for the Mac: show that, not the channel you came from.
+      if (PHONE.matches) ($("messages").innerHTML = `<div class="empty loading"><span class="dots"><i></i><i></i><i></i></span></div>`, ($("typing").innerHTML = ""));
+      try {
+        await loadMessages(id);
+      } catch (err) {
+        if (S.current === id && S.view === "channel") $("messages").innerHTML = `<div class="empty">${esc(err.message)}<button type="button" class="btn outline sm" data-load-again>Try again</button></div>`;
+        return;
+      }
+      if (S.current !== id) return; // you've moved on meanwhile
+    }
+    tellSeen(id);
     renderSidebar();
     renderMessages();
     renderTyping();
@@ -1440,7 +1637,7 @@
     renderAsks();
     updateTitle();
     autosize();
-    $("input").focus();
+    if (!TOUCH.matches) $("input").focus(); // by touch that would bring up the keyboard, over what you came to read
   }
 
   // ---------- ClickUp task ----------
@@ -1452,6 +1649,8 @@
       : `<button class="badge task-add" data-edit-task title="Tag this channel with a ClickUp task">${ic("plus", "xs")}ClickUp task</button>`;
   }
   async function openTask(c) {
+    // On a phone the task opens there: in the ClickUp app, or the browser.
+    if (away()) return void window.open(c.task.url || `https://app.clickup.com/t/${c.task.id}`, "_blank", "noopener");
     try {
       await api(`/api/channels/${c.id}/open-task`, {});
       toast(`Opening ${c.task.id} in Chrome…`);
@@ -1582,8 +1781,40 @@
   function seen() {
     if (S.view === "channel" && S.current && S.unread[S.current] && window.Notifications.lookingAt(S.current)) {
       S.unread[S.current] = 0;
+      tellSeen(S.current);
       unreadChanged();
     }
+  }
+  const marked = new Set(); // channels you marked as unread yourself: a count from the Mac doesn't take the mark off
+  const markItem = (id, n) =>
+    n
+      ? { label: "Mark as read", icon: "check", run: () => ((S.unread[id] = 0), marked.delete(id), tellSeen(id), unreadChanged()) }
+      : { label: "Mark as unread", icon: "circle", run: () => ((S.unread[id] = 1), marked.add(id), unreadChanged()) };
+
+  // ---------- What the Mac keeps for a paired phone (phones.ts) ----------
+  // Its pushes, the app's badge and the widgets follow what you've read and chosen here. Nothing depends on the answer.
+  const tell = (path, body) => S.device && api(path, body).catch(() => {});
+  const toldSeen = {}; // channelId → the last ts sent
+  function tellSeen(id) {
+    marked.delete(id);
+    const ts = Math.max((S.msgs[id] || []).at(-1)?.ts || 0, S.previews[id]?.ts || 0);
+    if (!ts || toldSeen[id] === ts) return;
+    if (tell("/api/mobile/seen", { channelId: id, ts })) toldSeen[id] = ts;
+  }
+  const tellPrefs = () => tell("/api/mobile/prefs", { notify: $("notify-level").value, muted: muted.list() });
+  $("notify-level").addEventListener("change", tellPrefs);
+  function toggleMuted(id) {
+    muted.toggle(id);
+    renderSidebar();
+    updateTitle();
+    tellPrefs();
+  }
+  /** What came in while this phone wasn't connected: the page only counts what it sees arrive, the Mac counts it all. */
+  async function countUnread() {
+    const r = S.device && (await api("/api/mobile/summary").catch(() => null));
+    if (!r || !Array.isArray(r.channels)) return;
+    for (const c of r.channels) S.unread[c.id] = window.Notifications.lookingAt(c.id) ? 0 : c.unread || (marked.has(c.id) ? 1 : 0);
+    unreadChanged();
   }
   window.addEventListener("focus", () => setTimeout(seen, 0));
 
@@ -1709,6 +1940,13 @@
     window.SetupPage.render();
   }
   $("setup-link").addEventListener("click", openSetup);
+  // Pairing an iPhone with this Mac (phones-page.js).
+  async function openPhones() {
+    if (!(await canLeave())) return;
+    showView("phones");
+    window.PhonesPage.render();
+  }
+  $("phones-status").addEventListener("click", openPhones);
 
   // The plan-usage meters at the top of the sidebar open the Usage page (usage-page.js).
   async function openUsage() {
@@ -1723,6 +1961,7 @@
     // Muted channels keep their count in the list, but not on the Dock.
     const n = Object.entries(S.unread).reduce((a, [id, k]) => a + (muted.has(id) || !S.channels.some((c) => c.id === id) ? 0 : k), 0);
     document.title = n ? `(${n}) Harmonia` : "Harmonia";
+    $("back-count").textContent = n || ""; // next to a phone's back button
   }
 
   // ---------- Composer ----------
@@ -1732,9 +1971,13 @@
 
   function autosize() {
     input.style.height = "auto";
-    input.style.height = Math.min(input.scrollHeight, 220) + "px";
+    // Over a phone's keyboard there isn't room for a tall one and the chat.
+    input.style.height = Math.min(input.scrollHeight, PHONE.matches ? Math.max(64, $("app").clientHeight * 0.3) : 220) + "px";
     $("send").disabled = !input.value.trim() && !pendingOf().length;
   }
+
+  /** Enter sends and Shift+Enter adds a line. A phone's keyboard has no Shift+Enter: its Return adds a line, the button sends. */
+  const enterSends = (e) => e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (!TOUCH.matches || e.metaKey || e.ctrlKey);
 
   function mentionQuery() {
     const before = input.value.slice(0, input.selectionStart);
@@ -1792,7 +2035,7 @@
     }
     if (e.key === "Escape" && replyTo) return e.preventDefault(), setReply(null);
     if (composerLists.onKey(e, input)) return;
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    if (enterSends(e)) {
       e.preventDefault();
       $("composer").requestSubmit();
     }
@@ -1838,7 +2081,7 @@
       if (!input.value) input.value = text;
       pending[chId] = [...ready, ...pendingOf(chId)];
       renderAttachBar();
-      toast(err.message);
+      toast(away() ? `Not sent. ${err.message}` : err.message);
     }
   });
 
@@ -1868,7 +2111,7 @@
     }
     renderAttachBar();
     autosize();
-    input.focus();
+    if (!TOUCH.matches) input.focus();
   }
 
   function upload(chId, a) {
@@ -1913,7 +2156,7 @@
       const i = list.findIndex((a) => a.key === Number(rm.dataset.attRemove));
       if (i >= 0) forget(list.splice(i, 1)[0]);
       renderAttachBar();
-      return input.focus();
+      return TOUCH.matches ? undefined : input.focus();
     }
     const again = e.target.closest("[data-att-retry]");
     const a = again && list.find((x) => x.key === Number(again.dataset.attRetry));
@@ -2033,12 +2276,15 @@
 
   function onEvent(e) {
     if (e.type === "message") {
-      (S.msgs[e.channelId] ||= []);
-      if (S.msgs[e.channelId].some((m) => m.id === e.message.id)) return;
-      S.msgs[e.channelId].push(e.message);
+      // A channel you haven't opened yet gets this message with the rest, when you open it: a list with only the newest
+      // would pass for the whole conversation.
+      const list = S.msgs[e.channelId];
+      if (list?.some((m) => m.id === e.message.id)) return;
+      list?.push(e.message);
+      loads[e.channelId]?.late.push(e.message);
       const m = e.message;
       if (m.kind !== "status") S.previews[e.channelId] = m;
-      const here = e.channelId === S.current && S.view === "channel";
+      const here = list && e.channelId === S.current && S.view === "channel";
       if (here) {
         appendMessage(m);
         renderSessions();
@@ -2053,13 +2299,14 @@
         S.unread[e.channelId] = (S.unread[e.channelId] || 0) + 1;
         saveUnread();
         updateTitle();
-      }
+      } else if (window.Notifications.lookingAt(e.channelId)) tellSeen(e.channelId);
       renderSidebar();
       window.Notifications.notify(e.channelId, m);
     } else if (e.type === "update") {
       const list = S.msgs[e.channelId] || [];
       const i = list.findIndex((m) => m.id === e.message.id);
       if (i >= 0) list[i] = e.message;
+      loads[e.channelId]?.late.push(e.message);
       // A tidy close of an ask you've started answering: it goes straight back open (kept), your text is still in askDrafts.
       const ask = e.message.meta?.ask;
       if (ask && !ask.open && ask.tidied && holdsDraft(e.message)) api(`/api/channels/${e.channelId}/ask`, { messageId: e.message.id, open: true }).catch(() => {});
@@ -2113,6 +2360,8 @@
     } else if (e.type === "tunnel") {
       S.tunnel = e.tunnel;
       renderTunnelStatus();
+    } else if (e.type === "phones") {
+      window.PhonesPage.update(e.phones);
     } else if (e.type === "senders") {
       S.senders = e.senders;
       if (S.view === "channel" && S.current) renderMessages();
@@ -2130,6 +2379,8 @@
   }
 
   document.addEventListener("visibilitychange", () => {
+    if (document.hidden) wentAway();
+    else cameBack();
     if (!document.hidden && S.current) {
       seen();
       refreshCli();
@@ -2137,23 +2388,155 @@
     }
   });
 
-  let retry = 0;
+  // The page gets everything over one WebSocket. When it drops (Harmonia restarted, the phone slept, the Mac is out of
+  // reach) the page says so, tries again by itself, and then reads what it missed. What you were doing stays: the page
+  // in front, what you're typing, your place in the chat.
+  let ws, retryTimer;
+  let retry = 0; // failed tries in a row
+  let booted = false;
+  let bootDone;
+  const ready = new Promise((r) => (bootDone = r));
+  let queue = null; // events that arrive while the state is being fetched: applied on top of it, in order
+  const flush = () => {
+    const events = queue || [];
+    queue = null;
+    events.forEach(onEvent);
+  };
+
+  let booting;
+  const bootOnce = () => (booting ||= boot().finally(() => (booting = undefined)));
   function connect() {
-    const ws = new WebSocket(`ws://${location.host}/ws`);
-    ws.onmessage = (ev) => onEvent(JSON.parse(ev.data));
-    ws.onopen = async () => {
-      if (retry) {
-        S.msgs = {};
-        S.slack = null; // the server may have restarted with a lower rev (a clock that stepped back), so take its view whatever it is
-        await boot();
-      }
-      retry = 0;
+    clearTimeout(retryTimer);
+    const sock = (ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`));
+    queue = []; // from the first event on: the state is read after the socket is open, so nothing falls in between
+    sock.onmessage = (ev) => {
+      if (sock !== ws) return;
+      const e = JSON.parse(ev.data);
+      queue ? queue.push(e) : onEvent(e);
     };
-    ws.onclose = () => setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
+    sock.onopen = async () => {
+      tellActive(true);
+      try {
+        await booting?.catch(() => {});
+        await (booted ? catchUp() : bootOnce());
+      } catch {
+        return sock.close(); // the state didn't come: the same as no connection
+      }
+      if (sock !== ws) return;
+      flush();
+      retry = 0;
+      connected();
+      countUnread();
+    };
+    // An address that doesn't answer at all can keep a socket waiting for a minute or more.
+    setTimeout(() => sock.readyState === WebSocket.CONNECTING && sock.close(), 10_000);
+    sock.onclose = () => {
+      if (sock !== ws) return;
+      lost();
+      if (!booted) bootOnce().catch(() => {}); // no live updates yet, but what's there can show
+      retryTimer = setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
+    };
+  }
+  /** Now, not at the next try: the old socket is dropped, whatever it thinks its state is. */
+  function reconnect() {
+    ws.onclose = null;
+    ws.close();
+    retry = 0;
+    connect();
   }
 
-  async function boot() {
+  let downAt = 0, downTimer;
+  function connected() {
+    downAt = 0;
+    clearTimeout(downTimer);
+    $("offline").hidden = true;
+  }
+  function lost() {
+    downAt ||= Date.now();
+    clearTimeout(downTimer);
+    // A moment's grace: coming back to the app, or a restart after an update, takes a second.
+    downTimer = setTimeout(sayLost, Math.max(0, downAt + 1500 - Date.now()));
+  }
+  function sayLost() {
+    const long = away() && Date.now() - downAt > 12_000;
+    $("offline").hidden = false;
+    $("offline").innerHTML = `<span class="dot wait" aria-hidden="true"></span><span>${away() ? "Can't reach your Mac. Trying again…" : "Harmonia isn't answering. Trying again…"}${
+      long ? `<small>Is it awake, with Harmonia open? Is this phone on the same Wi-Fi, or on Tailscale?</small>` : ""}</span>`;
+    if (!away()) return;
+    if (!long) downTimer = setTimeout(sayLost, 12_500 - (Date.now() - downAt));
+    // The Mac may well answer, only not to this phone any more.
+    fetch("/api/state").then((r) => {
+      if (r.status !== 401 || !downAt) return;
+      clearTimeout(downTimer);
+      $("offline").innerHTML = `<span>This phone isn't paired with your Mac any more.</span>${NATIVE ? `<button type="button" class="btn outline sm" data-native-settings>Settings</button>` : ""}`;
+    }, () => {});
+  }
+  $("offline").addEventListener("click", (e) => (e.target.closest("[data-native-settings]") ? nativeSettings() : reconnect()));
+  window.addEventListener("online", () => ws?.readyState !== WebSocket.OPEN && ws && reconnect());
+
+  // A phone that slept comes back with a socket that may be dead without knowing it, so after a while away it starts a
+  // new one instead of trusting it. The Mac's own page keeps its socket.
+  let awaySince = 0;
+  const wentAway = () => (awaySince ||= Date.now());
+  function cameBack() {
+    const slept = awaySince ? Date.now() - awaySince : 0;
+    awaySince = 0;
+    if (ws && away() && (ws.readyState !== WebSocket.OPEN || slept > 20_000)) reconnect();
+  }
+
+  // Whether someone is looking at this page. The Mac asks so it knows if a phone still needs a push: a suspended phone's
+  // socket can stay open for a while. The iOS app says it (TeamApp.active); a browser is judged as lookingAt does.
+  let shellSays, told;
+  const isActive = () => shellSays ?? (!document.hidden && document.hasFocus() && window.__teamAppActive !== false);
+  function tellActive(always) {
+    const on = isActive();
+    if (ws?.readyState !== WebSocket.OPEN || (on === told && !always)) return;
+    ws.send(JSON.stringify({ type: "active", on }));
+    told = on;
+  }
+  function active(on) {
+    shellSays = !!on;
+    if (on) cameBack();
+    else wentAway();
+    tellActive(true);
+  }
+  for (const [target, ev] of [[document, "visibilitychange"], [window, "focus"], [window, "blur"]]) target.addEventListener(ev, () => setTimeout(tellActive, 0));
+
+  /** After a reconnect: the state again, and the open channel's messages. */
+  async function catchUp() {
     const st = await api("/api/state");
+    const id = S.current;
+    const before = S.msgs[id];
+    const list = before && st.channels.some((c) => c.id === id) ? await api(`/api/channels/${id}/messages`) : null;
+    S.slack = null; // the server may have restarted with a lower rev (a clock that stepped back), so take its view whatever it is
+    applyState(st);
+    S.msgs = list ? { [id]: list } : {}; // the others load again when you open them
+    if (list && S.view === "channel" && S.current === id) {
+      renderSubtitle();
+      renderStatus();
+      renderTask();
+      if (JSON.stringify(list) !== JSON.stringify(before)) {
+        const top = $("messages").scrollTop, end = stuck;
+        renderMessages();
+        if (!end) $("messages").scrollTop = top;
+        if (window.Notifications.lookingAt(id)) tellSeen(id);
+      } else renderTicks();
+      renderTyping();
+      renderSessions();
+      renderAsks();
+    } else if (S.view === "channel") await openChannel(st.channels.some((c) => c.id === S.current) ? S.current : firstChannel());
+    else if (S.view === "setup") window.SetupPage.refresh();
+    else window.AgentPage.refreshSession?.();
+    renderSidebar();
+    updateTitle();
+    refreshCli();
+    if (!away()) window.PhonesPage.load();
+  }
+  const firstChannel = () => (S.channels.filter((c) => c.status !== "archived")[0] || S.channels[0]).id;
+
+  function applyState(st) {
+    S.device = st.device || null;
+    markAway();
     S.user = st.user;
     $("me-name").textContent = S.user;
     $("me-av").textContent = (S.user || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
@@ -2181,22 +2564,54 @@
     S.activity = {};
     for (const [cid, list] of Object.entries(st.activity)) S.activity[cid] = Object.fromEntries(list.map((a) => [a.agentId, a.status]));
     $("stub-badge").hidden = !st.stub;
-    // Your last choice wins; with none, open it when there's room for it beside the chat.
-    const saved_ = store.get("harmonia:sessions");
-    setSessionsOpen(saved_ ? saved_ === "1" : innerWidth > 1100, false);
-    setAsksOpen(store.get("harmonia:asks") === "1", false);
+  }
+
+  async function boot() {
+    applyState(await api("/api/state"));
+    restorePanels();
     const saved = store.get("harmonia:channel");
-    const live = S.channels.filter((c) => c.status !== "archived");
-    await openChannel(S.channels.some((c) => c.id === saved) ? saved : (live[0] || S.channels[0]).id);
+    const first = S.channels.some((c) => c.id === saved) ? saved : firstChannel();
+    if (PHONE.matches) {
+      // A phone opens on its list; the channel is only the one that's marked, and nothing in it counts as read.
+      S.current = first;
+      S.view = "list";
+      renderSidebar();
+      updateTitle();
+    } else await openChannel(first);
+    booted = true;
+    bootDone();
+    // Only what was chosen on this page: a phone that reaches the Mac at a new address starts with empty storage, and
+    // its defaults mustn't undo what the Mac already knows.
+    if (store.get("harmonia:notify") || store.get("harmonia:muted")) tellPrefs();
     refreshCli();
     // Something Harmonia needs is missing: open the page that says what.
-    api("/api/setup").then((r) => r.checks.some((c) => !c.ok && !c.info) && openSetup()).catch(() => {});
+    if (!away()) api("/api/setup").then((r) => r.checks.some((c) => !c.ok && !c.info) && openSetup()).catch(() => {});
   }
 
   // Shared with agent-page.js.
-  window.TeamApp = { onLeave, askUnsaved, S, $, api, esc, byId, ago, toast, openChannel, openDm, chLabel, seen, openMenu, openAgentSession, currentChannel, kTok, STATUS, setSlack, renderSlackStatus, store, muted, fileUrl, INLINE_IMAGE, fileAction, quoteHtml, replyTextOf, chLabel };
+  window.TeamApp = { onLeave, askUnsaved, S, $, api, esc, byId, ago, toast, openChannel: (id) => ready.then(() => openChannel(id)), openDm, chLabel, seen, active, away, copyText, enterSends, openMenu, openAgentSession, currentChannel, kTok, STATUS, setSlack, renderSlackStatus, store, muted, fileUrl, INLINE_IMAGE, fileAction, quoteHtml, replyTextOf, chLabel };
 
-  boot().then(connect);
+  // ---------- The on-screen keyboard ----------
+  // iOS lays the keyboard over the page: only the visual viewport shrinks, and the page may be pushed up to show the
+  // field. The app takes exactly the part that's left (style.css, --app-h and --vv-top), so its header stays in view and
+  // the composer sits on the keyboard.
+  const vv = window.visualViewport;
+  function fitKeyboard() {
+    if (!TOUCH.matches || vv.scale > 1.01) return; // zoomed in, not typing
+    const open = root.clientHeight - vv.height > 120;
+    const end = stuck;
+    root.classList.toggle("kb-open", open);
+    if (open) {
+      if (vv.offsetTop) window.scrollTo(0, 0);
+      root.style.setProperty("--app-h", `${Math.round(vv.height)}px`);
+      root.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
+    } else ["--app-h", "--vv-top"].forEach((v) => root.style.removeProperty(v));
+    if (end && S.view === "channel") toBottom();
+  }
+  vv?.addEventListener("resize", () => (fitKeyboard(), autosize()));
+  vv?.addEventListener("scroll", fitKeyboard);
+
+  connect();
   window.addEventListener("resize", autosize);
   setInterval(() => (S.view === "channel" && renderSessions(), window.PlanUsage.render()), 60_000); // keep "x min ago" and the pace marker fresh
   setInterval(() => !document.hidden && window.PlanUsage.refresh(), 5 * 60_000); // your other Claude use moves it too

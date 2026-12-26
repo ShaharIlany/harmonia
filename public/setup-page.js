@@ -33,7 +33,7 @@
         <div class="sk-top"><b>${esc(c.label)}</b> <span class="pill ${c.badge ? "off" : state}">${esc(c.badge || (c.ok ? (c.info ? "On" : "OK") : c.info ? "Off" : "Needs you"))}</span></div>
         <div class="hint">${esc(c.detail)}</div>
         ${c.fix && !c.ok ? `<div class="hint"><b>To fix:</b> ${esc(c.fix)}</div>` : ""}
-        ${c.id === "signin" && !c.ok ? `<div class="row-btns"><button class="btn default sm" data-cli-login>Quick login</button></div>` : ""}
+        ${c.id === "signin" && !c.ok ? `<div class="row-btns"><button class="btn default sm" data-cli-login data-mac-only>Quick login</button></div>` : ""}
       </div>
     </li>`;
   }
@@ -219,20 +219,20 @@
     const back = window.TeamApp.currentChannel();
     return `
     <header class="ag-header">
-      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Channels"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+      <button class="btn ghost icon sm menu-btn" data-menu aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
       <div class="ag-hero">
         <div class="ag-avatar" aria-hidden="true" style="--c:#2bac76">✓</div>
         <div class="ag-hero-text">
           <h1>Setup check</h1>
-          <div class="ag-sub">What Harmonia needs, and its settings</div>
+          <div class="ag-sub">${window.TeamApp.away() ? "What Harmonia needs on your Mac" : "What Harmonia needs, and its settings"}</div>
         </div>
       </div>
       ${back ? `<button class="btn" data-back>← ${esc(window.TeamApp.chLabel(back))}</button>` : ""}
     </header>
     <div class="ag-scroll">
       <div id="su-checks">${checksHtml()}</div>
-      <div id="su-settings">${settingsHtml()}</div>
-      <div id="su-senders">${sendersHtml()}</div>
+      ${window.TeamApp.away() ? `<p class="hint">Harmonia's settings are changed on the Mac.</p>` : `<div id="su-settings">${settingsHtml()}</div>
+      <div id="su-senders">${sendersHtml()}</div>`}
     </div>`;
   }
 
@@ -268,7 +268,6 @@
   view().addEventListener("click", (e) => {
     const t = e.target;
     if (t.closest("[data-back]")) return openChannel(S.current);
-    if (t.closest("[data-menu]")) return $("app").classList.toggle("nav-open");
     if (t.closest("[data-recheck]")) return load();
     if (t.closest("[data-restart]")) return restartNow(t.closest("[data-restart]"));
     const sb = t.closest("[data-sender] button");
@@ -347,11 +346,16 @@
       S.senders = list;
       if (S.view === "setup") drawSenders();
     },
+    /** After a reconnect (a restart, say): checked and read again, unless you're in the middle of changing a setting. */
+    refresh() {
+      if (!unsaved()) this.render();
+    },
     render() {
       restart = [];
       fresh = null;
       view().innerHTML = page();
       load();
+      if (window.TeamApp.away()) return;
       api("/api/settings")
         .then((r) => ((cfg = r), drawSettings()))
         .catch((e) => toast(e.message));
