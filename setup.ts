@@ -183,6 +183,9 @@ export const SETTING_SPECS: Record<string, Spec> = {
   tunnelHostname: { type: "string", live: true, hint: "A hostname on your Cloudflare domain (like mcp.example.com) for the tunnel to use, so its address stays the same. Set it from the Tunnel menu after logging in with Cloudflare. Empty: the tunnel gets a new random address each time." },
   tunnelName: { type: "string", live: true, hint: "The name of the Cloudflare tunnel behind tunnelHostname. Default: harmonia." },
   tunnelOn: { type: "bool", live: true, hint: "Set by the Tunnel button: on while you want the tunnel open, so it comes back by itself when Harmonia restarts or updates. Stopping the tunnel clears it." },
+  apnsKeyFile: { type: "string", live: true, hint: "The path of your Apple push key (the AuthKey_….p8 file from your Apple Developer account), so this computer can send notifications to your iPhone. Works together with apnsKeyId and apnsTeamId." },
+  apnsKeyId: { type: "string", live: true, hint: "The push key's 10-character id, shown next to the key in your Apple Developer account." },
+  apnsTeamId: { type: "string", live: true, hint: "Your 10-character Apple Developer team id." },
   voiceLanguages: { type: "list", hint: "The languages voice notes are heard in, one per line (like he-IL and en-US). Default: the Mac's preferred languages." },
 };
 
