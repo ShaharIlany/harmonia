@@ -46,6 +46,9 @@ extension Summary.Waiting {
     /// Allow or Deny settles it. A question needs words, so it opens the channel.
     var canBeAnswered: Bool { kind == .permission || kind == .tools }
 
+    /// The Mac shortens a long request itself, and marks that with "…".
+    var isCut: Bool { text.hasSuffix("…") }
+
     var symbol: String {
         switch kind {
         case .permission: return "hand.raised.fill"
@@ -163,14 +166,16 @@ private struct NeedsYouRequest<Answer: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             WidgetHeader(title: "Needs you", count: count, countColor: Theme.warning, countTextColor: .black, note: note)
-            // Allow only shows next to the whole request. When the text doesn't fit, what is cut off could be what
-            // matters, so the button becomes a way to read it.
+            // Allow only shows next to the whole request. When the text doesn't fit, or the Mac cut it, what is missing
+            // could be what matters, so the button becomes a way to read it.
             ViewThatFits(in: .vertical) {
-                VStack(alignment: .leading, spacing: 8) {
-                    request(whole: true)
-                    HStack(spacing: 8) {
-                        answer(item, false)
-                        answer(item, true)
+                if !item.isCut {
+                    VStack(alignment: .leading, spacing: 8) {
+                        request(whole: true)
+                        HStack(spacing: 8) {
+                            answer(item, false)
+                            answer(item, true)
+                        }
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -202,6 +207,7 @@ private struct NeedsYouRequest<Answer: View>: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.text)
                     .lineLimit(whole ? nil : 2)
+                    .truncationMode(.middle) // how a command starts and how it ends say the most about it
                     .fixedSize(horizontal: false, vertical: true)
                     .written(item.text)
                     .privacySensitive()

@@ -77,11 +77,12 @@ extension StubProtocol.Seen {
 }
 
 /// A real answer of the server, written by its own tests (tests/fixtures/mobile-*.json), so that the TypeScript and
-/// the Swift side can't drift apart. A file that isn't there skips the test.
+/// the Swift side can't drift apart. Without the file the test is skipped, except on GitHub: there a skip would go
+/// unnoticed for good.
 func fixture(_ name: String, file: String = #filePath) throws -> Data {
     let root = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent("../../../..").standardizedFileURL
     let path = root.appendingPathComponent("tests/fixtures/\(name)")
-    guard FileManager.default.fileExists(atPath: path.path) else { throw XCTSkip("No \(name) yet") }
+    if !FileManager.default.fileExists(atPath: path.path), ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == nil { throw XCTSkip("No \(name)") }
     return try Data(contentsOf: path)
 }
 
