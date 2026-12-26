@@ -91,6 +91,8 @@ case "$MODE" in
     SIM="$(simulator)"
     [ -n "$SIM" ] || { echo "No iPhone simulator with iOS 17 or later."; exit 1; }
     rm -rf "$OUT/$WHAT.xcresult"
+    # Where the unit tests put pictures of every widget (xcodebuild hands TEST_RUNNER_… variables to the tests).
+    export TEST_RUNNER_WIDGET_SNAPSHOTS="$OUT/widget-snapshots"
     xcode "$WHAT tests" test -destination "id=$SIM" -only-testing:"$TARGET" -resultBundlePath "$OUT/$WHAT.xcresult" \
       -parallel-testing-enabled NO
     ;;

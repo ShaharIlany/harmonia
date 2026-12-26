@@ -26,6 +26,12 @@
   <true/>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Harmonia turns the voice messages you send your teammates in Slack into text, on this Mac.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>With phone access on, Harmonia lets the iPhones you pair find this Mac on the Wi-Fi.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_harmonia._tcp</string>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

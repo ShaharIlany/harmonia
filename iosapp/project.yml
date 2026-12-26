@@ -106,7 +106,7 @@ targets:
   HarmoniaTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests/Unit]
+    sources: [Tests/Unit, Widgets/Views] # the widgets' views too, which the tests draw as pictures
     dependencies:
       - target: Harmonia
       - package: HarmoniaKit

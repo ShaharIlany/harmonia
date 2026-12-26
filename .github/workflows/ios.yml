@@ -3,7 +3,7 @@
 # Separate jobs, so one broken part doesn't hide how the others did:
 #   kit   swift/HarmoniaKit's tests (the quick one)
 #   app   the app and its widgets for the Simulator, their tests, and a real run: the app is paired with a stub
-#         Harmonia on the runner and photographed (the artifact ios-screenshots)
+#         Harmonia on the runner and photographed (the artifact ios-screenshots; ios-widgets has the widgets)
 #   device  the app for a real iPhone compiles (the Simulator build skips code that needs a phone)
 #   mac   macapp/build.sh, because the Mac app compiles files of the kit
 name: iOS
@@ -50,6 +50,9 @@ jobs:
       - name: Xcode
         run: .github/xcode.sh
 
+      - name: Start a simulator while the app builds
+        run: xcrun simctl boot "iPhone 17 Pro" || true # the tests start one themselves otherwise
+
       - name: Build the app and its widgets
         run: iosapp/build.sh
 
@@ -65,6 +68,12 @@ jobs:
 
       - name: Unit tests
         run: iosapp/build.sh --test unit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-widgets
+          path: build/ios/widget-snapshots
+          if-no-files-found: ignore
 
       # The proof that it works, and what it looks like: a Harmonia with canned teammates on this runner, and the app
       # going through pairing, a chat, a notification and its settings (iosapp/Tests/UI).
@@ -81,7 +90,9 @@ jobs:
         env:
           TEST_RUNNER_HARMONIA_MAC: http://127.0.0.1:4776
           TEST_RUNNER_HARMONIA_PHONE_ADDRESS: 127.0.0.1:4777
+          TEST_RUNNER_HARMONIA_PUSHBOX: /tmp/harmonia-push.apns
         run: |
+          iosapp/Tests/push-courier.sh "$TEST_RUNNER_HARMONIA_PUSHBOX" &
           xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
           iosapp/build.sh --test ui
       - name: The pictures
