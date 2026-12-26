@@ -22,7 +22,6 @@ final class SampleTests: XCTestCase {
 
   private func begin() throws {
     mac = try environment("HARMONIA_MAC")
-    continueAfterFailure = false
   }
 
   func test1PairAndChat() async throws {
@@ -30,21 +29,21 @@ final class SampleTests: XCTestCase {
     let address = try environment("HARMONIA_PHONE_ADDRESS")
     app.launch()
     let typeAddress = app.buttons["type-address"]
-    XCTAssertTrue(typeAddress.waitForExistence(timeout: 60), "The welcome screen didn't come up")
+    try require(typeAddress.waitForExistence(timeout: 60), "The welcome screen didn't come up")
     pause(3)
     photograph("01 welcome")
 
     typeAddress.tap()
     let addressField = app.textFields["address"]
-    XCTAssertTrue(addressField.waitForExistence(timeout: 10))
+    try require(addressField.waitForExistence(timeout: 10), "No field for the address")
     addressField.tap()
     addressField.typeText(address)
     let codeField = app.textFields["code"]
     codeField.tap()
     codeField.typeText("WRNGCDEX")
     app.buttons["pair"].tap()
-    XCTAssertTrue(app.staticTexts["problem"].waitForExistence(timeout: 20), "A wrong code should be refused")
-    photograph("02 wrong code")
+    try require(app.staticTexts["problem"].waitForExistence(timeout: 20), "A code the Mac never gave should be refused")
+    photograph("02 no code yet")
 
     codeField.tap()
     codeField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
@@ -54,11 +53,11 @@ final class SampleTests: XCTestCase {
 
     // iOS asks about notifications once the phone is paired.
     let allow = springboard.alerts.buttons["Allow"]
-    XCTAssertTrue(allow.waitForExistence(timeout: 30), "Pairing should ask about notifications")
+    try require(allow.waitForExistence(timeout: 30), "Pairing should ask about notifications")
     photograph("04 notifications question")
     allow.tap()
 
-    XCTAssertTrue(onPage("dark-mode").waitForExistence(timeout: 60), "The page didn't come up")
+    try require(onPage("dark-mode").waitForExistence(timeout: 60), "The page didn't come up")
     pause(4)
     photograph("05 chat")
 
@@ -69,7 +68,7 @@ final class SampleTests: XCTestCase {
 
     // The composer sits on the keyboard.
     let composer = app.webViews.textViews.firstMatch
-    XCTAssertTrue(composer.waitForExistence(timeout: 10), "No composer in the page")
+    try require(composer.waitForExistence(timeout: 10), "No composer in the page")
     composer.tap()
     pause(2)
     photograph("07 keyboard")
@@ -78,7 +77,7 @@ final class SampleTests: XCTestCase {
     photograph("08 typed")
 
     app.open(try link("settings"))
-    XCTAssertTrue(app.buttons["Unpair this phone"].waitForExistence(timeout: 10), "The settings sheet didn't open")
+    try require(app.buttons["Unpair this phone"].waitForExistence(timeout: 10), "The settings sheet didn't open")
     pause(3)
     photograph("09 settings")
     app.buttons["Done"].tap()
@@ -88,19 +87,18 @@ final class SampleTests: XCTestCase {
   func test2AllowFromANotification() async throws {
     try begin()
     app.launch()
-    XCTAssertTrue(onPage("dark-mode").waitForExistence(timeout: 60), "The app should still be paired after a restart")
+    try require(onPage("dark-mode").waitForExistence(timeout: 60), "The app should still be paired after a restart")
     let design = try await channel("dark-mode")
     app.open(try link("channel/\(design)"))
     pause(3)
 
     let other = try await channel("release-notes")
     try await post("/api/channels/\(other)/messages", ["text": "@Elliot start a job: check the build, stub-permission"])
-    let banner = onSpringboard("needs your OK")
-    XCTAssertTrue(banner.waitForExistence(timeout: 60), "No notification for a permission request in another channel")
+    let banner = try notification("needs your OK", within: 60)
     photograph("10 permission notification")
     banner.press(forDuration: 1.5)
     let allow = springboard.buttons["Allow"]
-    XCTAssertTrue(allow.waitForExistence(timeout: 10), "The notification has no Allow button")
+    try require(allow.waitForExistence(timeout: 10), "The notification has no Allow button")
     photograph("11 allow or deny")
     allow.tap()
 
@@ -121,19 +119,11 @@ final class SampleTests: XCTestCase {
     XCUIDevice.shared.press(.home)
     pause(2)
     let target = try await channel("csv-export")
-    let push: [String: Any] = [
-      "aps": [
-        "alert": ["title": "👨🏻‍🔬 Murphy needs you · #csv-export", "body": "Is 500 the page size on production too?"],
-        "sound": "default", "badge": 3, "thread-id": target, "category": "MESSAGE",
-      ],
-      "channel": target, "message": "m1", "kind": "text",
-    ]
-    try JSONSerialization.data(withJSONObject: push).write(to: URL(fileURLWithPath: box), options: .atomic)
-    let banner = onSpringboard("Murphy needs you")
-    XCTAssertTrue(banner.waitForExistence(timeout: 40), "The push didn't show")
+    try push("👨🏻‍🔬 Murphy needs you · #csv-export", "Is 500 the page size on production too?", channel: target, to: box)
+    let banner = try notification("Murphy needs you", within: 40)
     photograph("12 push while the app is closed")
     banner.tap()
-    XCTAssertTrue(onPage("Reproduced").waitForExistence(timeout: 60), "The push's channel didn't open")
+    try require(onPage("page size on production").waitForExistence(timeout: 60), "The push's channel didn't open")
     pause(3)
     photograph("13 the push's channel")
 
@@ -142,16 +132,78 @@ final class SampleTests: XCTestCase {
     photograph("14 home screen")
   }
 
+  /// The app is closed, and stays closed: iOS starts it in the background to send what you wrote on the notification.
+  func test4ReplyFromAPush() async throws {
+    try begin()
+    let box = try environment("HARMONIA_PUSHBOX")
+    app.terminate()
+    XCUIDevice.shared.press(.home)
+    pause(2)
+    let target = try await channel("morning-brief")
+    try push("👩🏻‍💼 Emily · #morning-brief", "Shall I move the 10:30?", channel: target, to: box)
+    let banner = try notification("Shall I move", within: 40)
+    banner.press(forDuration: 1.5)
+    let reply = springboard.buttons["Reply"]
+    try require(reply.waitForExistence(timeout: 10), "The notification has no Reply button")
+    reply.tap()
+    pause(2)
+    springboard.typeText("Yes, to 11:00")
+    photograph("15 reply")
+    springboard.buttons["Send"].firstMatch.tap()
+
+    var arrived = false
+    for _ in 0..<20 {
+      let messages = try await get("/api/channels/\(target)/messages") as? [[String: Any]] ?? []
+      arrived = messages.contains { $0["author"] as? String == "user" && $0["text"] as? String == "Yes, to 11:00" }
+      if arrived { break }
+      pause(1)
+    }
+    XCTAssertTrue(arrived, "The Mac didn't get the reply")
+  }
+
   // MARK: Helpers
+
+  /// What the Mac would have Apple deliver (phone-api.ts), handed to Tests/push-courier.sh.
+  private func push(_ title: String, _ body: String, channel: String, to box: String) throws {
+    let payload: [String: Any] = [
+      "aps": [
+        "alert": ["title": title, "body": body], "sound": "default", "badge": 3, "thread-id": channel, "category": "MESSAGE",
+        "content-available": 1,
+      ] as [String: Any],
+      "channel": channel, "message": UUID().uuidString, "kind": "text",
+    ]
+    try JSONSerialization.data(withJSONObject: payload).write(to: URL(fileURLWithPath: box), options: .atomic)
+  }
 
   private func onPage(_ text: String) -> XCUIElement {
     app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
   }
 
-  /// A notification's banner, by what it says.
-  private func onSpringboard(_ text: String) -> XCUIElement {
-    springboard.otherElements.matching(identifier: "NotificationShortLookView")
-      .matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+  /// Waits for a notification's banner, found by what it says: what kind of element a banner is changes between iOS
+  /// versions. Without one, the pictures taken meanwhile show what there was instead.
+  private func notification(_ text: String, within seconds: Int) throws -> XCUIElement {
+    let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    var meanwhile: [XCTAttachment] = []
+    for second in 0..<seconds {
+      if banner.waitForExistence(timeout: 1) { return banner }
+      if second % 3 == 0 { meanwhile.append(XCTAttachment(screenshot: XCUIScreen.main.screenshot())) }
+    }
+    for (n, picture) in meanwhile.enumerated() {
+      picture.name = "9\(n / 10) waiting for a notification \(n)"
+      picture.lifetime = .keepAlways
+      add(picture)
+    }
+    throw Stopped(why: "No notification that says “\(text)”")
+  }
+
+  /// Ends the test here: an async test goes on after a failed assertion, whatever continueAfterFailure says.
+  private func require(_ holds: Bool, _ why: String) throws {
+    if !holds { throw Stopped(why: why) }
+  }
+
+  private struct Stopped: LocalizedError {
+    let why: String
+    var errorDescription: String? { why }
   }
 
   private func link(_ path: String) throws -> URL { try XCTUnwrap(URL(string: "harmonia://\(path)")) }

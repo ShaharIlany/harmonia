@@ -51,9 +51,6 @@ jobs:
       - name: Xcode
         run: .github/xcode.sh
 
-      - name: Start a simulator while the app builds
-        run: xcrun simctl boot "iPhone 17 Pro" || true # the tests start one themselves otherwise
-
       - name: Build the app and its widgets
         run: iosapp/build.sh
 
@@ -101,8 +98,9 @@ jobs:
       - name: The pictures
         if: always() && steps.stub.outputs.up == 'true'
         run: |
-          iosapp/Tests/screenshots.sh build/ios/ui.xcresult screenshots
           cp "$RUNNER_TEMP/mac/server.log" build/ios/logs/stub-server.log
+          xcrun simctl spawn booted log show --last 15m --style compact --predicate 'process == "Harmonia"' > build/ios/logs/app.log || true
+          iosapp/Tests/screenshots.sh build/ios/ui.xcresult screenshots
       - uses: actions/upload-artifact@v4
         if: always() && steps.stub.outputs.up == 'true'
         with:

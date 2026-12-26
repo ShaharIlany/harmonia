@@ -189,6 +189,7 @@ struct CodeEntryView: View {
           .submitLabel(.go)
           .focused($focus, equals: .code)
           .onSubmit { Task { await pair() } }
+          .onChange(of: code) { pairing.problem = nil } // it was about the code before
           .accessibilityIdentifier("code")
       } header: {
         Text("Code")

@@ -30,7 +30,7 @@ final class WebController: NSObject, ObservableObject {
   init(link: ServerLink) {
     self.link = link
     address = link.url
-    view = WKWebView(frame: .zero, configuration: Self.configuration())
+    view = ChatWebView(frame: .zero, configuration: Self.configuration())
     super.init()
 
     let messages = MessageRelay(target: self)
@@ -223,6 +223,12 @@ final class WebController: NSObject, ObservableObject {
     while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
     return top
   }
+}
+
+/// Without the bar iOS puts on the keyboard to step through a form (‹ › and Done): a chat has one field, and the bar
+/// takes the room of two messages. A tap on the chat puts the keyboard away.
+private final class ChatWebView: WKWebView {
+  override var inputAccessoryView: UIView? { nil }
 }
 
 /// WKUserContentController keeps its handlers alive for good, so it gets this instead of the controller itself.

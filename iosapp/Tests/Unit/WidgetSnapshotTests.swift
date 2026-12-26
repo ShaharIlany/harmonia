@@ -1,6 +1,7 @@
 import HarmoniaKit
 import SwiftUI
 import UIKit
+import WidgetKit
 import XCTest
 
 /// Draws every widget with made-up data, in light and dark, so that a change can be looked at without a phone. The
@@ -111,6 +112,20 @@ final class WidgetSnapshotTests: XCTestCase {
         ])
     }
 
+    /// A tinted or clear home screen keeps only how opaque each pixel is and gives them all one colour. Drawn that way
+    /// here, to see that nothing turns into a blob or disappears.
+    func testTintedHomeScreen() throws {
+        let all = Samples.summary(now)
+        try save("tinted", schemes: [.dark], [
+            tinted(Frame.small) { TeamWidgetView(content: .ready(all, fresh), now: now, size: .small) },
+            tinted(Frame.medium) { TeamWidgetView(content: .ready(all, fresh), now: now, size: .medium) },
+            tinted(Frame.small) { needs(all, .small) },
+            tinted(Frame.medium) { needs(all, .medium) },
+            tinted(Frame.small) { TeamWidgetView(content: .unpaired, now: now, size: .small) },
+            tinted(Frame.medium) { ChannelWidgetView(content: .ready(Samples.channel(now), fresh), now: now, size: .medium) },
+        ])
+    }
+
     func testWhichSideTextStartsAt() {
         XCTAssertTrue(startsRightToLeft("שלום Alex"))
         XCTAssertTrue(startsRightToLeft("12:30, مرحبا"))
@@ -155,6 +170,12 @@ final class WidgetSnapshotTests: XCTestCase {
             .frame(width: size.width, height: size.height)
             .background(Theme.background)
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous)))
+    }
+
+    private func tinted<Content: View>(_ size: CGSize, @ViewBuilder _ content: () -> Content) -> AnyView {
+        let widget = content().padding(16).frame(width: size.width, height: size.height).environment(\.widgetRenderingMode, .accented)
+        return AnyView(Color(red: 0.75, green: 0.85, blue: 1).frame(width: size.width, height: size.height).mask { widget }
+            .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 26, style: .continuous)))
     }
 
     private func lock<Content: View>(_ size: CGSize, @ViewBuilder _ content: () -> Content) -> AnyView {

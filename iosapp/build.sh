@@ -27,14 +27,17 @@ xcodebuild -version >/dev/null 2>&1 || { echo "Xcode isn't selected: sudo xcode-
 XCODEGEN="$(command -v xcodegen || true)"
 if [ -z "$XCODEGEN" ]; then
   V=2.44.1 TOOLS="$OUT/tools"
+  SHA=a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73 # of the zip: change it with the version
   XCODEGEN="$TOOLS/xcodegen-$V/xcodegen/bin/xcodegen"
   if [ ! -x "$XCODEGEN" ]; then
     echo "› getting XcodeGen $V"
     mkdir -p "$TOOLS/xcodegen-$V"
     if curl -fsSL --retry 3 -o "$TOOLS/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/$V/xcodegen.zip" &&
+      [ "$(shasum -a 256 "$TOOLS/xcodegen.zip" | cut -d' ' -f1)" = "$SHA" ] &&
       ditto -x -k "$TOOLS/xcodegen.zip" "$TOOLS/xcodegen-$V" && [ -x "$XCODEGEN" ]; then
-      shasum -a 256 "$TOOLS/xcodegen.zip"
+      rm "$TOOLS/xcodegen.zip"
     else
+      echo "  its download failed, or isn't the file it should be"
       command -v brew >/dev/null || { echo "This needs XcodeGen: https://github.com/yonaskolb/XcodeGen#installing"; exit 1; }
       HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
       XCODEGEN="$(command -v xcodegen)"
