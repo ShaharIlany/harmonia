@@ -868,6 +868,7 @@ a.btn { text-decoration: none; }
   .btn.icon, .btn.icon.sm, .sb-tools > .btn { width: 44px; height: 44px; padding: 0; }
   .btn.icon svg.i { width: 20px; height: 20px; }
   .sb-tools .input { height: 44px; }
+  dialog input, .agent-view .card :is(input:not([type=radio]):not([type=color]):not([type=checkbox]), select) { min-height: 44px; }
   .row { min-height: 44px; }
   .sess { min-height: 52px; }
   .menu-item { min-height: 44px; font-size: 15px; }
@@ -884,12 +885,15 @@ a.btn { text-decoration: none; }
   .att { min-height: 48px; } .att-main { padding-inline-end: 46px; } .att-x { width: 44px !important; height: 44px !important; inset-inline-end: 0; border: 0; background: none; }
   .f-doc { min-height: 48px; }
   .typing-row { height: 28px; }
-  .status-select { height: 36px; }
-  :is(.who button.nm, .perm-mode, .cli-btn, .stop, .ask-link, .more, .reaction, .bridge-status, .task-pill, .task-add, .sk-link, #ch-task .btn.icon, .reply-quote, .rb-x) { position: relative; }
-  :is(.who button.nm, .perm-mode, .cli-btn, .stop, .ask-link, .more, .reaction, .bridge-status, .task-pill, .task-add, .sk-link)::after { content: ""; position: absolute; inset: -15px -6px; }
-  .hdr .title .l2:has(.perm-mode) { overflow: visible; }
+  .status-select { height: 28px; }
+  .sb-tools .kbd, .c-bar .hint { display: none; } /* keyboard shortcuts */
+  .text :is(th, td) { min-width: 84px; overflow-wrap: break-word; word-break: normal; }
+  :is(.who button.nm, .perm-mode, .cli-btn, .stop, .ask-link, .more, .reaction, .bridge-status, .task-pill, .task-add, .sk-link, .status-select) { position: relative; }
+  :is(.who button.nm, .perm-mode, .cli-btn, .stop, .ask-link, .more, .reaction, .bridge-status, .task-pill, .task-add, .sk-link, .status-select)::after { content: ""; position: absolute; inset: -15px -6px; }
+  .hdr .title { flex: 1 1 auto; }
+  .paired-phone .perm-mode::before { display: none; } /* no folder before it */
   .btn.stop { min-height: 0; min-width: 0; height: auto; padding: 0 4px; font-size: 13px; }
-  #ch-task .btn.icon { width: 32px; height: 32px; min-width: 0; min-height: 0; }
+  #ch-task .btn.icon { width: 36px; height: 28px; min-width: 0; min-height: 0; }
   .m-av { position: relative; }
   .msg > button.m-av::after { content: ""; position: absolute; inset: -6px; }
   /* A tap leaves :hover on what was tapped: show the press instead */
@@ -967,7 +971,7 @@ a.btn { text-decoration: none; }
   .hdr { padding: 4px 6px; gap: 2px; }
   .hdr .title { flex: 1; margin-inline: 2px 4px; }
   .hdr .title .l1 { font-size: 16px; gap: 7px; }
-  .hdr > .spacer { display: none; }
+  .hdr > .spacer, .hdr .title .l2:has(.perm-mode) > :not(.perm-mode) { display: none; } .perm-mode::before { display: none; } /* the permissions matter more than the Mac's folder */
   .hdr-btn { padding: 0 8px !important; gap: 4px; }
   .hdr-btn[aria-pressed="true"], .hdr-btn[aria-pressed="true"]:hover { background: none; }
   .hdr-btn .i { width: 20px; height: 20px; }
@@ -1002,10 +1006,12 @@ a.btn { text-decoration: none; }
   .composer { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px 48px; align-items: end; border-radius: 23px; }
   .composer > :is(.reply-bar, .attach-bar) { grid-column: 1 / -1; }
   .composer textarea { grid-column: 2; padding: 10px 2px; min-height: 44px; line-height: 24px; }
+  .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .c-bar { display: contents; }
   .c-bar .grow { display: none; }
   #attach { grid-column: 1; } #mention-btn { grid-column: 3; } #send { grid-column: 4; }
   .composer textarea, .c-bar .btn { grid-row: 3; }
+  .c-bar .btn:not(.send) { width: 44px; height: 44px; }
   .btn.send { width: 36px; height: 36px; min-width: 0; min-height: 0; margin: 4px 4px 4px auto; border-radius: 50%; position: relative; }
   .btn.send::after { content: ""; position: absolute; inset: -4px; }
   .mention-pop { inset-inline: 0; min-width: 0; max-height: 45dvh; overflow-y: auto; }
@@ -1025,7 +1031,7 @@ a.btn { text-decoration: none; }
   .ask-btns .btn { flex: 1; }
 
   /* Menus: a sheet at the bottom, over a dimmed page */
-  .menu { top: auto !important; left: calc(8px + var(--sal)) !important; right: calc(8px + var(--sar)); bottom: calc(8px + var(--sab)); max-width: none; max-height: min(72dvh, 640px); overflow-y: auto; border-radius: 18px; padding: 8px;
+  .menu { top: auto !important; left: calc(8px + var(--sal)) !important; right: calc(8px + var(--sar)); bottom: calc(8px + var(--sab)); width: auto; max-width: 480px; margin-inline: auto; max-height: min(72dvh, 640px); overflow-y: auto; border-radius: 18px; padding: 8px;
     animation: sheet-in .24s cubic-bezier(.32, .72, 0, 1); }
   .menu-back:has(+ .menu:not([hidden])) { display: block !important; }
   .menu-back { position: fixed; inset: 0; z-index: 59; background: oklch(0 0 0 / .4); }
@@ -1048,8 +1054,8 @@ a.btn { text-decoration: none; }
   .seg { width: auto; }
   .kv { grid-template-columns: 1fr; gap: 0; } .kv dd { margin-bottom: 10px; }
   .save-bar { flex-wrap: wrap; } .save-bar.dirty { bottom: 0; }
-  .save-status:empty { display: none; }
-  #usage-view .ag-header .row-btns { flex-basis: 100%; padding-inline: 6px 0; } #usage-view .ag-header .btn { flex: 1; }
+  .save-status:empty { display: none; } .save-status { flex-basis: 100%; } .save-bar .btn { flex: 1; }
+  #usage-view .ag-header .row-btns { flex-basis: 100%; padding-inline: 6px 0; } #usage-view .ag-header .row-btns .btn { flex: 1; }
   .us-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; }
   .us-table { font-size: 13px; } .us-table th { font-size: 11px; vertical-align: bottom; padding-inline-start: 6px; } .us-table td { padding-inline-start: 6px; }
   .us-table col.n { width: 17%; }
@@ -1067,6 +1073,7 @@ a.btn { text-decoration: none; }
   .v-nav { position: absolute; bottom: calc(12px + var(--sab)); width: 44px !important; height: 44px; }
   .v-nav[data-viewer="prev"] { left: 24px; } .v-nav[data-viewer="next"] { right: 24px; }
 }
+@media (max-height: 500px) and (pointer: coarse) { .u-reset { display: none; } } /* a phone on its side: the room goes to the list */
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
   .msg.flash .bubble { outline: 2px solid var(--info); }
