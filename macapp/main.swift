@@ -1,8 +1,12 @@
 // Harmonia.app: a window around the team's chat. It starts the bundled server (Resources/harmonia-server)
-// on 127.0.0.1:4747, shows it in a WKWebView, and stops it on quit.
+// on 127.0.0.1:4747, shows it in a WKWebView, and stops it on quit. What it shares with the iPhone app (iosapp/) is in
+// swift/HarmoniaKit: build.sh compiles those files into this module.
 import Cocoa
 import UserNotifications
 import WebKit
+#if canImport(HarmoniaKit)
+  import HarmoniaKit
+#endif
 
 let port = 4747
 let base = URL(string: "http://127.0.0.1:\(port)")!
@@ -159,21 +163,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .default()
     // The page's notifications (a teammate @mentions you while the window is hidden) become macOS notifications.
-    let polyfill = """
-      window.Notification = class {
-        static permission = "granted";
-        static requestPermission() { return Promise.resolve("granted"); }
-        constructor(title, opts) {
-          const data = (opts && opts.data) || {};
-          window.webkit.messageHandlers.notify.postMessage({ title: String(title), body: String((opts && opts.body) || ""), channel: String(data.channel || ""), urgent: !!data.urgent });
-        }
-        close() {}
-      };
-      window.__teamAppActive = true;
-      """
     config.userContentController.addUserScript(
-      WKUserScript(source: polyfill, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    config.userContentController.add(self, name: "notify")
+      WKUserScript(source: WebBridge.notificationPolyfill, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    config.userContentController.add(self, name: WebBridge.notifyHandler)
 
     web = WKWebView(frame: .zero, configuration: config)
     web.uiDelegate = self
@@ -210,8 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
   /// "(3) Harmonia" → a 3 on the Dock icon.
   func updateBadge(_ title: String) {
-    let count = title.range(of: #"^\((\d+)\)"#, options: .regularExpression).map { String(title[$0].dropFirst().dropLast()) }
-    NSApp.dockTile.badgeLabel = count
+    NSApp.dockTile.badgeLabel = WebBridge.badge(inTitle: title)
   }
 
   // Closing the window keeps the team running; the Dock icon brings it back.
@@ -339,13 +330,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   }
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-    guard message.name == "notify", let body = message.body as? [String: Any] else { return }
-    let content = UNMutableNotificationContent()
-    content.title = body["title"] as? String ?? "Harmonia"
-    content.body = body["body"] as? String ?? ""
-    content.sound = .default
-    content.threadIdentifier = body["channel"] as? String ?? ""
-    content.userInfo = ["channel": body["channel"] as? String ?? ""]
+    guard message.name == WebBridge.notifyHandler, let body = message.body as? [String: Any] else { return }
+    let content = WebBridge.notificationContent(from: body)
     // A question for you bounces the Dock icon once, like a mention in Slack.
     if body["urgent"] as? Bool == true && !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
     UNUserNotificationCenter.current().add(
@@ -356,13 +342,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
     withCompletionHandler done: @escaping () -> Void
   ) {
-    let channel = response.notification.request.content.userInfo["channel"] as? String ?? ""
+    let channel = WebBridge.channel(of: response.notification.request.content)
     DispatchQueue.main.async {
       self.window.makeKeyAndOrderFront(nil)
       NSApp.activate(ignoringOtherApps: true)
-      if channel.range(of: #"^[\w-]+$"#, options: .regularExpression) != nil {
-        self.web.evaluateJavaScript("window.TeamApp && window.TeamApp.openChannel('\(channel)')")
-      }
+      if let open = WebBridge.openChannelScript(channel) { self.web.evaluateJavaScript(open) }
     }
     done()
   }
@@ -376,11 +360,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   }
 
   // The page notifies only when you're not looking, so it needs to know when the app is in the background.
-  // Coming back to the front reads the open channel, which clears its part of the Dock badge.
-  func applicationDidBecomeActive(_ note: Notification) {
-    web?.evaluateJavaScript("window.__teamAppActive = true; window.TeamApp && window.TeamApp.seen && window.TeamApp.seen()")
-  }
-  func applicationDidResignActive(_ note: Notification) { web?.evaluateJavaScript("window.__teamAppActive = false") }
+  func applicationDidBecomeActive(_ note: Notification) { web?.evaluateJavaScript(WebBridge.activeScript(true)) }
+  func applicationDidResignActive(_ note: Notification) { web?.evaluateJavaScript(WebBridge.activeScript(false)) }
 
   // MARK: Menu
 

@@ -40,8 +40,10 @@ fi
 echo "› server"
 bun build --compile main.ts --outfile "$APP/Contents/Resources/harmonia-server" >/dev/null
 
+# The Swift this app shares with the iPhone app is compiled in as source files, in one module with main.swift.
 echo "› app shell"
 xcrun swiftc -O -swift-version 5 -o "$APP/Contents/MacOS/Harmonia" macapp/main.swift \
+  swift/HarmoniaKit/Sources/HarmoniaKit/WebBridge*.swift \
   -framework Cocoa -framework WebKit -framework UserNotifications
 cp macapp/Info.plist "$APP/Contents/Info.plist"
 

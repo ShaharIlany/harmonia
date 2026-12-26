@@ -1,0 +1,123 @@
+#!/bin/bash
+# Builds the iPhone app into build/ios/, from the project XcodeGen writes out of iosapp/project.yml.
+#
+#   iosapp/build.sh                build/ios/Harmonia.app for the Simulator (no Apple account needed)
+#   iosapp/build.sh --run          the same, then opens it in the Simulator
+#   iosapp/build.sh --project      only writes iosapp/Harmonia.xcodeproj, to open in Xcode (and run on your own iPhone)
+#   iosapp/build.sh --test unit    the unit tests; --test ui runs the UI tests (they need a Harmonia to pair with, see
+#                                  Tests/UI). Results: build/ios/unit.xcresult, build/ios/ui.xcresult
+#   iosapp/build.sh --ipa          a signed build/ios/Harmonia.ipa for TestFlight
+#   iosapp/build.sh --testflight   the same, uploaded
+#
+# Environment: HARMONIA_VERSION (a release's version, the same one macapp/build.sh takes; without it the newest version
+# tag), HARMONIA_BUILD (the build number, by default the number of commits), HARMONIA_BUNDLE_ID and HARMONIA_TEAM_ID
+# (or iosapp/Local.xcconfig, see Harmonia.xcconfig), HARMONIA_SIMULATOR (a simulator's name or id).
+# For --ipa and --testflight also an App Store Connect API key: ASC_KEY_FILE, ASC_KEY_ID, ASC_ISSUER_ID.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT="$PWD/build/ios"
+MODE="${1:-}"
+mkdir -p "$OUT/logs"
+
+command -v xcodebuild >/dev/null || { echo "This needs Xcode (the app, not only its command line tools)."; exit 1; }
+xcodebuild -version >/dev/null 2>&1 || { echo "Xcode isn't selected: sudo xcode-select -s /Applications/Xcode.app"; exit 1; }
+if ! command -v xcodegen >/dev/null; then
+  command -v brew >/dev/null || { echo "This needs XcodeGen: https://github.com/yonaskolb/XcodeGen#installing"; exit 1; }
+  echo "› installing xcodegen"
+  HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen >/dev/null
+fi
+
+# The version, like the Mac app's: a release's own, or the newest tag. Apple wants plain numbers, so commits past the tag
+# show in the build number only.
+VERSION="${HARMONIA_VERSION:-$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null | sed 's/^v//' || true)}"
+BUILD="${HARMONIA_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+SETTINGS=(MARKETING_VERSION="${VERSION:-0.0.0}" CURRENT_PROJECT_VERSION="$BUILD")
+[ -n "${HARMONIA_BUNDLE_ID:-}" ] && SETTINGS+=(HARMONIA_BUNDLE_ID="$HARMONIA_BUNDLE_ID")
+[ -n "${HARMONIA_TEAM_ID:-}" ] && SETTINGS+=(DEVELOPMENT_TEAM="$HARMONIA_TEAM_ID")
+
+# Runs xcodebuild with its thousands of lines in a log file. What it prints is what you need: the errors, if any.
+xcode() {
+  local name="$1" log="$OUT/logs/$1.log"; shift
+  echo "› $name"
+  if xcodebuild -project iosapp/Harmonia.xcodeproj -scheme Harmonia -derivedDataPath "$OUT/derived" "$@" "${SETTINGS[@]}" \
+    -skipPackagePluginValidation COMPILER_INDEX_STORE_ENABLE=NO >"$log" 2>&1; then
+    grep -E "Executed [0-9]+ tests|: warning: " "$log" | sed "s|$PWD/||" | sort -u | head -40 || true
+    return 0
+  fi
+  echo; echo "✘ $name failed. The errors (the whole log: $log):"
+  grep -E "error:|failed:|Testing failed|\*\* .* FAILED|^Undefined symbols|ld: " "$log" | sed "s|$PWD/||" | awk '!seen[$0]++' | head -80 || true
+  echo; echo "The log's last lines:"; tail -25 "$log"
+  return 1
+}
+
+echo "› project"
+(cd iosapp && xcodegen generate --quiet)
+[ "$MODE" = --project ] && { echo "Wrote iosapp/Harmonia.xcodeproj"; exit 0; }
+
+# The simulator to use: the one named, a booted iPhone, or the newest iPhone there is.
+simulator() {
+  xcrun simctl list devices available -j | HARMONIA_SIMULATOR="${HARMONIA_SIMULATOR:-}" python3 -c '
+import json, os, re, sys
+want, found = os.environ["HARMONIA_SIMULATOR"], []
+for runtime, devices in json.load(sys.stdin)["devices"].items():
+    m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+    if not m or int(m[1]) < 17: continue
+    for d in devices:
+        if want in (d["name"], d["udid"]) if want else d["name"].startswith("iPhone"):
+            found.append((d["state"] == "Booted", int(m[1]), int(m[2]), " Pro" in d["name"] and "Max" not in d["name"], d["name"], d["udid"]))
+print(max(found)[-1] if found else "")'
+}
+
+case "$MODE" in
+  "" | --run)
+    xcode "build for the Simulator" build -configuration Release -destination "generic/platform=iOS Simulator" \
+      ARCHS="$(uname -m)" CODE_SIGN_IDENTITY=-
+    rm -rf "$OUT/Harmonia.app"
+    ditto "$OUT/derived/Build/Products/Release-iphonesimulator/Harmonia.app" "$OUT/Harmonia.app"
+    echo "Built $OUT/Harmonia.app"
+    if [ "$MODE" = --run ]; then
+      SIM="$(simulator)"
+      [ -n "$SIM" ] || { echo "No iPhone simulator with iOS 17 or later: add one in Xcode, Settings, Components."; exit 1; }
+      xcrun simctl bootstatus "$SIM" -b >/dev/null
+      open -a Simulator --args -CurrentDeviceUDID "$SIM"
+      xcrun simctl install "$SIM" "$OUT/Harmonia.app"
+      xcrun simctl launch "$SIM" "$(plutil -extract CFBundleIdentifier raw "$OUT/Harmonia.app/Info.plist")"
+    fi
+    ;;
+  --test)
+    WHAT="${2:-unit}"
+    case "$WHAT" in unit) TARGET=HarmoniaTests ;; ui) TARGET=HarmoniaUITests ;; *) echo "--test unit or --test ui"; exit 1 ;; esac
+    SIM="$(simulator)"
+    [ -n "$SIM" ] || { echo "No iPhone simulator with iOS 17 or later."; exit 1; }
+    rm -rf "$OUT/$WHAT.xcresult"
+    xcode "$WHAT tests" test -destination "id=$SIM" -only-testing:"$TARGET" -resultBundlePath "$OUT/$WHAT.xcresult" \
+      -parallel-testing-enabled NO
+    ;;
+  --ipa | --testflight)
+    for v in HARMONIA_TEAM_ID HARMONIA_BUNDLE_ID ASC_KEY_FILE ASC_KEY_ID ASC_ISSUER_ID; do
+      [ -n "${!v:-}" ] || { echo "$MODE needs $v (docs/releases.md)."; exit 1; }
+    done
+    # With the API key, Xcode makes the ids, the app group and the profiles it needs in the Apple account by itself.
+    AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_FILE" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+    SETTINGS+=(HARMONIA_ENTITLEMENTS=App/Harmonia-Push.entitlements)
+    xcode "archive" archive -configuration Release -destination "generic/platform=iOS" -archivePath "$OUT/Harmonia.xcarchive" "${AUTH[@]}"
+    DESTINATION=export; [ "$MODE" = --testflight ] && DESTINATION=upload
+    cat > "$OUT/export.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>method</key><string>app-store-connect</string>
+  <key>destination</key><string>$DESTINATION</string>
+  <key>teamID</key><string>$HARMONIA_TEAM_ID</string>
+  <key>signingStyle</key><string>automatic</string>
+</dict></plist>
+PLIST
+    echo "› $DESTINATION"
+    xcodebuild -exportArchive -archivePath "$OUT/Harmonia.xcarchive" -exportOptionsPlist "$OUT/export.plist" \
+      -exportPath "$OUT/export" "${AUTH[@]}" >"$OUT/logs/export.log" 2>&1 || { grep -E "error:" "$OUT/logs/export.log" || tail -25 "$OUT/logs/export.log"; exit 1; }
+    [ "$DESTINATION" = export ] && { mv "$OUT"/export/*.ipa "$OUT/Harmonia.ipa"; echo "Built $OUT/Harmonia.ipa"; }
+    [ "$DESTINATION" = upload ] && echo "Uploaded to TestFlight; Apple takes a few minutes to process it."
+    exit 0
+    ;;
+  *) echo "Unknown option $MODE (see the top of iosapp/build.sh)"; exit 1 ;;
+esac

@@ -9,3 +9,8 @@ build/
 # Windows app build output
 winapp/dist/
 winapp/out/
+
+# The iPhone app: the project XcodeGen writes, and a developer's own ids and team
+iosapp/*.xcodeproj/
+iosapp/Generated/
+iosapp/Local.xcconfig

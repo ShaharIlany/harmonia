@@ -1,0 +1,23 @@
+// Who this build belongs to. Every id comes from HARMONIA_BUNDLE_ID: the app, the widgets (….widgets), the app group
+// they share (group.…) and the background task (….refresh).
+//
+// To run it on your own iPhone, make iosapp/Local.xcconfig (git-ignored) with your ids, for example:
+//   HARMONIA_BUNDLE_ID = com.yourname.harmonia
+//   DEVELOPMENT_TEAM = ABCDE12345
+// With a paid Apple Developer account, add push notifications too:
+//   HARMONIA_ENTITLEMENTS = App/Harmonia-Push.entitlements
+
+HARMONIA_BUNDLE_ID = local.harmonia.ios
+HARMONIA_APP_GROUP = group.$(HARMONIA_BUNDLE_ID)
+// Push needs a paid account, and a build that asks for it without one can't be signed. So it's off unless you turn it on.
+HARMONIA_ENTITLEMENTS = App/Harmonia.entitlements
+// Which of Apple's push servers a build talks to. TestFlight and the App Store set "production" when they sign.
+HARMONIA_APS_ENVIRONMENT = development
+
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+// build.sh sets both from HARMONIA_VERSION, like the Mac app's.
+MARKETING_VERSION = 0.0.0
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Local.xcconfig"
