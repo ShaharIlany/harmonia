@@ -8,6 +8,15 @@
     text.replace(/```[\s\S]*?```/g, "[code]").replace(/:?-{3,}:?/g, "").replace(/[*_`>#|]/g, " ").replace(/\s+/g, " ").trim();
   const clip = (body) => (body.length > 180 ? body.slice(0, 179) + "…" : body);
 
+  // What a permission card asks for, in full. The card's summary is cut short for the chat ("Bash: git log --one…"),
+  // but for a command the rule holds all of it: "Bash(<command>)".
+  function asked(p) {
+    const command = p.tool === "Bash" && /^Bash\(([\s\S]*)\)$/.exec(p.rule || "");
+    if (command) return `Bash: ${command[1]}`;
+    if (!p.summary) return p.tool;
+    return p.summary.startsWith(p.tool) ? p.summary : `${p.tool}: ${p.summary}`;
+  }
+
   // Everything a teammate says to you (replies, questions, errors, permission cards), whenever you're not looking at
   // that channel. Not the 5-minute job status updates.
   function forMessage(m, ctx) {
@@ -20,7 +29,13 @@
     const c = ctx.channel;
     const where = c && !c.dm ? ` · #${c.name}` : "";
     const say = (title, body, urgent, category = "MESSAGE") => ({ title, body: clip(body), urgent, category });
-    if (m.kind === "permission") return say(`${t.avatar} ${t.name} needs your OK${where}`, `wants to use ${m.meta.permission.tool}`, true, "PERMISSION");
+    if (m.kind === "permission") {
+      // The notification can have an Allow button, so it says the whole command. When that doesn't fit, it says so
+      // with a category of its own, and the phone offers to read it instead of allowing it unseen.
+      const what = `wants to use ${asked(m.meta.permission)}`.replace(/\s+/g, " ").trim();
+      const whole = what.length <= 180 && !what.endsWith("…");
+      return say(`${t.avatar} ${t.name} needs your OK${where}`, what, true, whole ? "PERMISSION" : "PERMISSION_LONG");
+    }
     if (m.kind === "tools") return say(`${t.avatar} ${t.name} asks for a tool${where}`, `${m.meta.toolRequest.tools.map((x) => x.name).join(", ")}: ${m.meta.toolRequest.reason}`, true);
     if (m.kind === "error") return say(`⚠️ ${t.name} hit an error${where}`, plain(m.text), false);
     return say(`${t.avatar} ${t.name}${forMe ? " needs you" : ""}${where}`, plain(m.text), forMe);
@@ -41,5 +56,5 @@
     };
   }
 
-  window.NotifyRules = { forMessage, forJob, plain };
+  window.NotifyRules = { forMessage, forJob, plain, asked };
 })();

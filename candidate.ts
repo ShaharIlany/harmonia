@@ -38,7 +38,7 @@ const HERE = import.meta.dir;
 const ROOT = process.env.HARMONIA_CANDIDATES ?? join(homedir(), ".harmonia-candidates");
 const CLAUDE_HOME = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"));
 const AGENT_DIRS = ["agents", "agent-memory"]; // under CLAUDE_HOME: agents.ts's AGENTS_DIR and MEMORY_ROOT
-const SKIP_DATA = ["slack.json", "slack-secrets.json", "resume.json", "chat-sessions.json", "source", "previous", "download", "update.log"];
+const SKIP_DATA = ["slack.json", "slack-secrets.json", "devices.json", "resume.json", "chat-sessions.json", "source", "previous", "download", "update.log"];
 const FIRST_PORT = 4749;
 
 /** The installed app's data folder, as paths.ts finds it. */
@@ -159,13 +159,14 @@ function copyData(from: string, to: string) {
     writeFileSync(channelsFile, JSON.stringify(channels, null, 1));
   }
   // No updates: a candidate is the branch you gave it, whatever the installed app is following. No tunnel either: the
-  // installed app's copy of tunnelOn would open a second one and split /mcp between the two.
+  // installed app's copy of tunnelOn would open a second one and split /mcp between the two. No phone access, and no
+  // paired phones (devices.json is skipped above): a candidate would take the phone port and push to real phones.
   const file = join(to, "settings.json");
   let settings: Record<string, unknown> = {};
   try {
     settings = JSON.parse(readFileSync(file, "utf8"));
   } catch {}
-  writeFileSync(file, JSON.stringify({ ...settings, autoUpdate: false, tunnelOn: false }, null, 2));
+  writeFileSync(file, JSON.stringify({ ...settings, autoUpdate: false, tunnelOn: false, mobileOn: false }, null, 2));
 }
 
 const portFree = (port: number) =>

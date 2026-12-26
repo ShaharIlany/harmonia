@@ -33,8 +33,23 @@ describe("messages", () => {
     expect(forMessage(text("hi"), ctx({ channel: undefined }))?.title).toBe("🦁 Leo");
     expect(forMessage(permission, ctx({ channel: dm }))?.title).toBe("🦁 Leo needs your OK");
   });
+  test("a permission says the whole command, and says so when it can't", () => {
+    const long = "git log --oneline --decorate --graph --all -- " + "src/some/quite/long/path ".repeat(3).trim();
+    const cut = { ...permission, meta: { permission: { ...permission.meta!.permission!, rule: `Bash(${long})`, summary: `Bash: ${long.slice(0, 73)}…` } } };
+    expect(forMessage(cut, ctx())).toMatchObject({ body: `wants to use Bash: ${long}`, category: "PERMISSION" });
+    const huge = "echo " + "x".repeat(400);
+    const over = { ...permission, meta: { permission: { ...permission.meta!.permission!, rule: `Bash(${huge})`, summary: "Bash: echo xxx…" } } };
+    const n = forMessage(over, ctx());
+    expect([n?.category, n?.body.length, n?.body.endsWith("…")]).toEqual(["PERMISSION_LONG", 180, true]);
+    // Another tool's summary is all there is: one that was cut can't be allowed unseen either.
+    const read = { ...permission, meta: { permission: { ...permission.meta!.permission!, tool: "Read", rule: "Read", summary: "Read: /a/very/long/pa…" } } };
+    expect(forMessage(read, ctx())?.category).toBe("PERMISSION_LONG");
+    expect(NotifyRules.asked({ tool: "Bash", rule: "Bash(ls\n-la)", summary: "Bash: ls" })).toBe("Bash: ls\n-la");
+    expect(NotifyRules.asked({ tool: "WebFetch", rule: "WebFetch", summary: "https://example.com" })).toBe("WebFetch: https://example.com");
+  });
+
   test("permission and tool cards say what is asked", () => {
-    expect(forMessage(permission, ctx())).toEqual({ title: "🦁 Leo needs your OK · #launch", body: "wants to use Bash", urgent: true, category: "PERMISSION" });
+    expect(forMessage(permission, ctx())).toEqual({ title: "🦁 Leo needs your OK · #launch", body: "wants to use Bash: ls", urgent: true, category: "PERMISSION" });
     // Not PERMISSION: a tool request is answered by another route than Allow and Deny.
     expect(forMessage(tools, ctx())).toEqual({ title: "🦁 Leo asks for a tool · #launch", body: "Figma, Slack: to read the design", urgent: true, category: "MESSAGE" });
   });
@@ -137,7 +152,7 @@ test("the page shows what the rules say, and gives the app what its buttons need
   N.notify("c1", { id: "m3", author: "user", ...text("mine") });
   N.notifyJob("c1", { status: "running" }, { id: "J-1", agentId: "leo", title: "Fix it", status: "done" });
   expect(shown).toEqual([
-    { title: "🦁 Leo needs your OK · #launch", body: "wants to use Bash", data: { channel: "c1", urgent: true, category: "PERMISSION", message: "m1" } },
+    { title: "🦁 Leo needs your OK · #launch", body: "wants to use Bash: ls", data: { channel: "c1", urgent: true, category: "PERMISSION", message: "m1" } },
     { title: "🦁 J-1 finished · #launch", body: "Fix it", data: { channel: "c1", urgent: false, category: "JOB" } },
   ]);
   permissionState = "denied";

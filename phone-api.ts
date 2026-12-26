@@ -44,7 +44,7 @@ function writer(m: Message): Who {
 /** A message in plain words, its cards and files too. A permission says the whole command: you may answer it from a widget. */
 function said(m: Message): string {
   const p = m.meta?.permission;
-  if (p) return clip(`wants to use ${p.summary.startsWith(p.tool) ? p.summary : `${p.tool}: ${p.summary}`}`);
+  if (p) return clip(`wants to use ${NotifyRules.asked(p)}`);
   const r = m.meta?.toolRequest;
   if (r) return clip(`asks for ${r.tools.map((t) => t.name).join(", ")}: ${NotifyRules.plain(r.reason)}`);
   const files = m.meta?.files ?? [];
