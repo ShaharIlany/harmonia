@@ -301,7 +301,7 @@ test("a message goes to every phone that isn't in front, with the words the page
   expect(sent[1].to).toEqual({ token: "cd".repeat(32), env: "production", topic: "local.harmonia.ios" });
   const leo = "👨🏻‍🎨 Leo";
   expect(sent[0].payload).toEqual({
-    aps: { alert: { title: `${leo} needs you · #launch`, body: "Done , @Alex: the report is in docs/" }, sound: "default", badge: 1, "thread-id": "launch", category: "MESSAGE", "interruption-level": "time-sensitive" },
+    aps: { alert: { title: `${leo} needs you · #launch`, body: "Done , @Alex: the report is in docs/" }, sound: "default", badge: 1, "thread-id": "launch", category: "MESSAGE", "interruption-level": "time-sensitive", "content-available": 1 },
     channel: "launch",
     message: e.message.id,
     kind: "text",

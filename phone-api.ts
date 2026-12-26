@@ -254,6 +254,8 @@ export class PhonePushes {
           "thread-id": channelId,
           category: n.category,
           ...(n.urgent && { "interruption-level": "time-sensitive" }),
+          // Lets iOS wake the app for a moment when the push arrives, so it can refresh its widgets while it's closed.
+          "content-available": 1,
         },
         channel: channelId,
         ...about,
