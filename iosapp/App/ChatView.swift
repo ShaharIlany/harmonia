@@ -68,7 +68,8 @@ private struct WebViewHost: UIViewControllerRepresentable {
   func updateUIViewController(_ controller: WebViewController, context: Context) {}
 }
 
-/// Holds the web view: edge to edge, and ending where the keyboard starts, so the page's composer sits on the keyboard.
+/// Holds the web view, edge to edge and also under the keyboard: the page itself keeps clear of the bars and puts its
+/// composer on the keyboard (public/app.js, fitKeyboard). Moving the web view too would do it twice.
 final class WebViewController: UIViewController {
   private let page: UIView
 
@@ -84,13 +85,11 @@ final class WebViewController: UIViewController {
     view.backgroundColor = .clear
     page.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(page)
-    // Down to the very edge while there's no keyboard: the page itself keeps clear of the home bar.
-    view.keyboardLayoutGuide.usesBottomSafeArea = false
     NSLayoutConstraint.activate([
       page.topAnchor.constraint(equalTo: view.topAnchor),
       page.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       page.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      page.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+      page.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
   }
 }

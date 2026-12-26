@@ -39,6 +39,7 @@ final class WebController: NSObject, ObservableObject {
     view.navigationDelegate = self
     view.uiDelegate = self
     view.allowsBackForwardNavigationGestures = false
+    view.allowsLinkPreview = false // a long press opens the page's own menus
     // The page is a whole app with its own scrolling lists, and it keeps clear of the notch and the home bar by itself.
     view.scrollView.bounces = false
     view.scrollView.contentInsetAdjustmentBehavior = .never
@@ -153,12 +154,21 @@ final class WebController: NSObject, ObservableObject {
   /// The page notifies only when you're not looking. Its WebSocket says the same to the Mac, which sends pushes then.
   func setActive(_ active: Bool) {
     self.active = active
+    if active { focus() }
     tellActive()
     if active {
       startWatching()
     } else {
       watch?.cancel()
     }
+  }
+
+  /// Gives the page the focus. The page asks document.hasFocus() whether you're looking at it, and a web view says no
+  /// until the first tap: the open channel would count as unread and notify you about what's on your screen. Without a
+  /// text field in focus this brings up no keyboard.
+  func focus() {
+    guard active, view.window != nil, view.window?.rootViewController?.presentedViewController == nil else { return }
+    view.becomeFirstResponder()
   }
 
   private func tellActive() {
@@ -262,6 +272,7 @@ extension WebController: WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     page = .shown
+    focus()
     tellActive()
     // The title changes once the page has asked the Mac what's unread. If nothing is, it stays as it is, so look anyway.
     Task { [weak self] in

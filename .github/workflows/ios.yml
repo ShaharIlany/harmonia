@@ -11,6 +11,7 @@ name: iOS
 on:
   push:
     branches-ignore: [main]
+    paths-ignore: ["**/*.md"]
   workflow_dispatch:
 
 permissions:
@@ -67,6 +68,7 @@ jobs:
           path: Harmonia-iOS-Simulator.zip
 
       - name: Unit tests
+        timeout-minutes: 20
         run: iosapp/build.sh --test unit
       - uses: actions/upload-artifact@v4
         if: always()
@@ -87,6 +89,7 @@ jobs:
           iosapp/Tests/stub-mac.sh "$RUNNER_TEMP/mac" && echo "up=true" >> "$GITHUB_OUTPUT" || [ $? = 3 ]
       - name: Pair, chat and take pictures
         if: steps.stub.outputs.up == 'true'
+        timeout-minutes: 20
         env:
           TEST_RUNNER_HARMONIA_MAC: http://127.0.0.1:4776
           TEST_RUNNER_HARMONIA_PHONE_ADDRESS: 127.0.0.1:4777

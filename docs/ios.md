@@ -114,6 +114,14 @@ When the Mac doesn't answer, the app says so and keeps trying, also at the Mac's
 leave the Wi-Fi). Pins, muted channels and the theme are kept per address, because the page keeps them in the browser's
 storage: the ones you set at home on the Wi-Fi aren't there while the phone comes in through Tailscale.
 
+**Getting around.** The channel list is the home screen. A channel slides in over it, and **‹** or a swipe from the left
+edge goes back. Waiting on you, Sessions and a job's transcript cover the whole screen, with their own way back. A long
+press on a message, a channel or a teammate opens the menu a right-click opens on the Mac; **Select text** in a message's
+menu lets you copy a part of it. Return adds a line and the round button sends, since a phone's keyboard has no
+Shift+Return. After a lost connection the page reconnects and catches up by itself. What belongs to the Mac isn't there:
+opening folders, the Finder and the Claude app, updates, Harmonia's own settings and the Phones page. An iPad, or a
+phone on its side, gets as much of the Mac's layout as fits.
+
 **Settings.** The phone's entry in the page's sidebar opens the app's own settings: which Mac, whether notifications
 arrive and how, reload, unpair. Unpairing clears the phone; the Mac lists it until you remove it there. A phone you
 lost: remove it on the Mac, and its key stops working at once.

@@ -1,5 +1,6 @@
 import HarmoniaKit
 import Network
+import UIKit
 import UserNotifications
 import WebKit
 import XCTest
@@ -66,6 +67,33 @@ final class AppTests: XCTestCase {
     ] {
       XCTAssertTrue(Notifier.shared.responds(to: NSSelectorFromString(name)), name)
     }
+  }
+
+  /// The page takes document.hasFocus() for "you're looking at this": without it the open channel would notify.
+  func testThePageHasTheFocusWithoutATap() async throws {
+    let web = WebController(link: link)
+    defer { web.close() }
+    let window = try XCTUnwrap(
+      UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first, "The app has no window")
+    web.view.frame = window.bounds
+    window.addSubview(web.view)
+    defer { web.view.removeFromSuperview() }
+    web.view.loadHTMLString("<title>(2) Harmonia</title><input>", baseURL: link.url)
+    for _ in 0..<100 {
+      if web.page == .shown { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    XCTAssertEqual(web.page, .shown)
+    var focused = false
+    for _ in 0..<30 {
+      focused = try await web.view.evaluateJavaScript("document.hasFocus()") as? Bool ?? false
+      if focused { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    XCTAssertTrue(focused)
+    // What the page finds of the app around it.
+    let platform = try await web.view.evaluateJavaScript("window.HarmoniaNative.platform + ' ' + window.Notification.permission") as? String
+    XCTAssertEqual(platform, "ios granted")
   }
 
   // MARK: What both apps share (WebBridge)

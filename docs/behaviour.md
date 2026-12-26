@@ -210,6 +210,7 @@ Jobs and memories stay.
   per browser. A muted channel still notifies you when a teammate needs your OK.
   A message's hover buttons (react, reply, feedback, ⋯) sit beside it, never over
   its text. Esc or × closes the side panel (Sessions or Waiting on you).
+  On a phone the same page shows one screen at a time ([The iPhone app](ios.md)).
   A job card's footer says its state: "Done 09:41", "Failed …", "Stopped …", or
   "Waiting for your OK since …" with a link to the request; a teammate's words
   show above the cards its turn started.

@@ -32,7 +32,7 @@ struct RootView: View {
         WelcomeView()
       }
     }
-    .sheet(isPresented: $model.settingsShown) { SettingsView() }
+    .sheet(isPresented: $model.settingsShown, onDismiss: { model.web?.focus() }) { SettingsView() }
     .sheet(item: $model.offer) { PairingOfferView(offer: $0) }
   }
 }
