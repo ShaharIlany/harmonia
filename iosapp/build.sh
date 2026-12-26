@@ -6,8 +6,9 @@
 #   iosapp/build.sh --project      only writes iosapp/Harmonia.xcodeproj, to open in Xcode (and run on your own iPhone)
 #   iosapp/build.sh --test unit    the unit tests; --test ui runs the UI tests (they need a Harmonia to pair with, see
 #                                  Tests/UI). Results: build/ios/unit.xcresult, build/ios/ui.xcresult
-#   iosapp/build.sh --ipa          a signed build/ios/Harmonia.ipa for TestFlight
-#   iosapp/build.sh --testflight   the same, uploaded
+#   iosapp/build.sh --archive      build/ios/Harmonia.xcarchive for a real iPhone, not signed for one yet
+#   iosapp/build.sh --ipa          the archive, signed for TestFlight: build/ios/Harmonia.ipa
+#   iosapp/build.sh --testflight   the same, uploaded to TestFlight
 #
 # Environment: HARMONIA_VERSION (a release's version, the same one macapp/build.sh takes; without it the newest version
 # tag), HARMONIA_BUILD (the build number, by default the number of commits), HARMONIA_BUNDLE_ID and HARMONIA_TEAM_ID
@@ -93,14 +94,30 @@ case "$MODE" in
     xcode "$WHAT tests" test -destination "id=$SIM" -only-testing:"$TARGET" -resultBundlePath "$OUT/$WHAT.xcresult" \
       -parallel-testing-enabled NO
     ;;
-  --ipa | --testflight)
-    for v in HARMONIA_TEAM_ID HARMONIA_BUNDLE_ID ASC_KEY_FILE ASC_KEY_ID ASC_ISSUER_ID; do
-      [ -n "${!v:-}" ] || { echo "$MODE needs $v (docs/releases.md)."; exit 1; }
-    done
-    # With the API key, Xcode makes the ids, the app group and the profiles it needs in the Apple account by itself.
-    AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_FILE" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
-    SETTINGS+=(HARMONIA_ENTITLEMENTS=App/Harmonia-Push.entitlements)
-    xcode "archive" archive -configuration Release -destination "generic/platform=iOS" -archivePath "$OUT/Harmonia.xcarchive" "${AUTH[@]}"
+  --archive | --ipa | --testflight)
+    if [ "$MODE" != --archive ]; then
+      for v in HARMONIA_TEAM_ID HARMONIA_BUNDLE_ID ASC_KEY_FILE ASC_KEY_ID ASC_ISSUER_ID; do
+        [ -n "${!v:-}" ] || { echo "$MODE needs $v (docs/releases.md)."; exit 1; }
+      done
+    fi
+    ARCHIVE="$OUT/Harmonia.xcarchive"
+    rm -rf "$ARCHIVE" "$OUT/export"
+    # Signing while archiving would make a new development certificate on every fresh machine, and Apple allows only a
+    # few. So the archive is built unsigned, gets an ad hoc signature that carries what the app asks for (its app group,
+    # push), and the export below signs it for real, with a certificate Apple keeps.
+    xcode "archive" archive -configuration Release -destination "generic/platform=iOS" -archivePath "$ARCHIVE" CODE_SIGNING_ALLOWED=NO
+    APP="$ARCHIVE/Products/Applications/Harmonia.app"
+    GROUP="$(plutil -extract HarmoniaAppGroup raw "$APP/Info.plist")"
+    entitle() { # <entitlements file> <bundle>
+      sed -e "s/\$(HARMONIA_APP_GROUP)/$GROUP/" -e 's/\$(HARMONIA_APS_ENVIRONMENT)/production/' "$1" > "$OUT/entitlements.plist"
+      codesign --force --sign - --generate-entitlement-der --entitlements "$OUT/entitlements.plist" "$2"
+    }
+    entitle iosapp/App/Harmonia.entitlements "$APP/PlugIns/HarmoniaWidgets.appex"
+    entitle iosapp/App/Harmonia-Push.entitlements "$APP"
+    codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -p -
+    echo "Built $ARCHIVE"
+    [ "$MODE" = --archive ] && exit 0
+
     DESTINATION=export; [ "$MODE" = --testflight ] && DESTINATION=upload
     cat > "$OUT/export.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -113,11 +130,19 @@ case "$MODE" in
 </dict></plist>
 PLIST
     echo "› $DESTINATION"
-    xcodebuild -exportArchive -archivePath "$OUT/Harmonia.xcarchive" -exportOptionsPlist "$OUT/export.plist" \
-      -exportPath "$OUT/export" "${AUTH[@]}" >"$OUT/logs/export.log" 2>&1 || { grep -E "error:" "$OUT/logs/export.log" || tail -25 "$OUT/logs/export.log"; exit 1; }
-    [ "$DESTINATION" = export ] && { mv "$OUT"/export/*.ipa "$OUT/Harmonia.ipa"; echo "Built $OUT/Harmonia.ipa"; }
-    [ "$DESTINATION" = upload ] && echo "Uploaded to TestFlight; Apple takes a few minutes to process it."
-    exit 0
+    # With the API key, Xcode makes the app's ids, the app group and the profiles in the Apple account by itself.
+    if ! xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist "$OUT/export.plist" -exportPath "$OUT/export" \
+      -allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_FILE" -authenticationKeyID "$ASC_KEY_ID" \
+      -authenticationKeyIssuerID "$ASC_ISSUER_ID" >"$OUT/logs/export.log" 2>&1; then
+      grep -E "error:" "$OUT/logs/export.log" || tail -25 "$OUT/logs/export.log"
+      exit 1
+    fi
+    if [ "$DESTINATION" = export ]; then
+      mv "$OUT"/export/*.ipa "$OUT/Harmonia.ipa"
+      echo "Built $OUT/Harmonia.ipa"
+    else
+      echo "Uploaded to TestFlight. Apple takes a few minutes to process it."
+    fi
     ;;
   *) echo "Unknown option $MODE (see the top of iosapp/build.sh)"; exit 1 ;;
 esac

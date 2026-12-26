@@ -1,0 +1,72 @@
+# Builds the iPhone app for a release and adds it: Harmonia-iOS-Simulator.zip, the app for Xcode's Simulator. With an
+# Apple Developer account's secrets it also signs the app and uploads it to TestFlight (docs/releases.md says how):
+#   secrets    APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the text of the App Store Connect API key's file)
+#   variables  IOS_BUNDLE_ID (your own id for the app: local.harmonia.ios can't be registered with Apple)
+# release.yml starts this once the Mac app is out, on the same tag. To run it again for a release: Actions, Release iOS,
+# Run workflow, with the tag.
+name: Release iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the build number is the number of commits
+      - name: Version
+        run: .github/version.sh
+      - name: Xcode
+        run: .github/xcode.sh
+      - name: Build the app
+        run: |
+          HARMONIA_VERSION="$VERSION" iosapp/build.sh
+          ditto -c -k --sequesterRsrc --keepParent build/ios/Harmonia.app Harmonia-iOS-Simulator.zip
+          shasum -a 256 Harmonia-iOS-Simulator.zip > Harmonia-iOS-Simulator.zip.sha256
+      - name: Add to the release
+        run: gh release upload "$GITHUB_REF_NAME" Harmonia-iOS-Simulator.zip Harmonia-iOS-Simulator.zip.sha256 --clobber
+
+  testflight:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      HARMONIA_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      HARMONIA_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - name: Is there an Apple account to sign with?
+        id: account
+        run: |
+          for v in HARMONIA_TEAM_ID HARMONIA_BUNDLE_ID ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+            [ -n "${!v}" ] || { echo "No $v: this release has no TestFlight build."; exit 0; }
+          done
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.account.outputs.ready
+        with:
+          fetch-depth: 0
+      - name: Build, sign and upload
+        if: steps.account.outputs.ready
+        run: |
+          .github/version.sh
+          .github/xcode.sh
+          export ASC_KEY_FILE="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_FILE")
+          HARMONIA_VERSION="${GITHUB_REF_NAME#v}" iosapp/build.sh --testflight
+      - name: Forget the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8

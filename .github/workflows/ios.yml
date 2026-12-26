@@ -1,9 +1,10 @@
 # Builds the iPhone app (iosapp/), its widgets and the Swift it shares with the Mac app (swift/HarmoniaKit), on every push
-# to a branch that isn't main. Releases attach the same build (release.yml, the ios job).
-# Three jobs, so one broken part doesn't hide how the others did:
+# to a branch that isn't main. Releases attach the same build (release-ios.yml).
+# Separate jobs, so one broken part doesn't hide how the others did:
 #   kit   swift/HarmoniaKit's tests (the quick one)
 #   app   the app and its widgets for the Simulator, their tests, and a real run: the app is paired with a stub
 #         Harmonia on the runner and photographed (the artifact ios-screenshots)
+#   device  the app for a real iPhone compiles (the Simulator build skips code that needs a phone)
 #   mac   macapp/build.sh, because the Mac app compiles files of the kit
 name: iOS
 
@@ -102,6 +103,21 @@ jobs:
           path: |
             build/ios/logs
             build/ios/*.xcresult
+
+  device:
+    runs-on: macos-15
+    timeout-minutes: 30
+    concurrency:
+      group: ios-device-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Xcode
+        run: .github/xcode.sh
+      - name: Archive for a real iPhone, unsigned
+        run: iosapp/build.sh --archive
 
   mac:
     runs-on: macos-15
