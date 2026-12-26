@@ -40,9 +40,13 @@ pair a phone that's yours, and that has a passcode.**
 Some things stay at the Mac, and answer a phone with "That's only available on the Mac.":
 
 - letting anyone or anything else in: pairing and removing phones, phone access itself, senders, the tunnel, and setting
-  up Slack (a phone also isn't shown Slack's pairing code or a Cloudflare login link)
-- Harmonia's settings, restarting it, installing an update, signing in to Claude
+  up Slack (a phone also isn't shown Slack's pairing code)
+- Harmonia's settings and its setup check, to read as well as to change, restarting it, updates, and signing in to
+  Claude (a phone sees whether Claude Code is signed in, not to which account)
 - whatever opens a window on the Mac: a session in the Claude app, a folder, a task in Chrome, a file in its app
+
+A channel you make on the phone works in Harmonia's default folder, in one of your Claude projects, or in a folder
+another channel works in. For any other folder, make it on the Mac.
 
 So whoever finds an unlocked phone can use Harmonia until you remove the phone, but can't use it to get back in after.
 
@@ -84,6 +88,9 @@ that has Harmonia in front gets no push, because its page shows the message.
   Mac's name and yours, and takes a pairing code. Whatever else a request claims, also that it comes from the Mac, changes nothing.
 - **The code can't be guessed.** It's 1 of about a trillion, with 5 tries, and there is none unless you've just asked for
   one.
+- **Strangers can't crowd you out.** Whoever hasn't shown a token gets a few connections, 10 seconds and a few KB, so a
+  computer on the Wi-Fi that opens thousands of connections doesn't slow down Harmonia on your Mac or a phone that's
+  connected. (While it goes on, a phone may need a second try to connect.)
 - **Each phone has its own token**, 256 random bits. The Mac keeps only its SHA-256, in `devices.json` in the data folder,
   which only you can read. The phone keeps the token in its Keychain.
 - **Web pages can't use your phone's access.** A page you visit, on the phone or the Mac, can't pair, can't read
@@ -147,10 +154,10 @@ it, **Customize**.)
 | **Needs you** (small, medium, Lock Screen) | Requests and questions that wait on you, and how many. In the medium size you can **Allow** (this once) or **Deny** a request right there; the phone has to be unlocked. Allow only shows next to the whole request: a longer one says **Read it all** and opens the channel. |
 | **Channel** (medium, large) | The latest messages of a channel. Touch and hold the widget, **Edit Widget**, to pick one; without a pick it shows the channel that was active last. |
 
-A tap opens the channel. iOS decides how often a widget may ask the Mac for news, about every 15 minutes at best, and at
-once when you leave the app or a push arrives. When the Mac doesn't answer, a widget keeps showing what it last knew,
-with how long ago that was. The Lock Screen shows who needs you and what for; to hide that while the phone is locked,
-turn off **Lock Screen Widgets** in Settings, Face ID & Passcode.
+A tap opens the channel. iOS decides how often a widget may ask the Mac for news: about every 15 minutes at best, at
+once when you leave the app, and soon after a push arrives, as often as iOS allows. When the Mac doesn't answer, a
+widget keeps showing what it last knew, with how long ago that was. The Lock Screen shows who needs you and what for; to
+hide that while the phone is locked, turn off **Lock Screen Widgets** in Settings, Face ID & Passcode.
 
 ## Try it in the Simulator
 
@@ -213,7 +220,7 @@ artifact `ios-screenshots`, the widgets drawn with made-up data are `ios-widgets
 ```bash
 iosapp/build.sh --test unit
 iosapp/Tests/stub-mac.sh /tmp/harmonia-stub
-iosapp/Tests/push-courier.sh /tmp/harmonia-push.apns &      # plays Apple's push servers
+iosapp/build.sh --simulator && iosapp/Tests/courier.sh /tmp/harmonia-push.apns &   # plays Apple's push servers
 TEST_RUNNER_HARMONIA_MAC=http://127.0.0.1:4776 TEST_RUNNER_HARMONIA_PHONE_ADDRESS=127.0.0.1:4777 \
   TEST_RUNNER_HARMONIA_PUSHBOX=/tmp/harmonia-push.apns iosapp/build.sh --test ui
 ```
