@@ -30,39 +30,43 @@ struct ChannelWidgetView: View {
         }
     }
 
-    /// The newest messages that fit, the newest at the bottom, as in the chat. A phone's size and its text size decide
-    /// how many that is, so SwiftUI measures from many to few.
+    /// As much of the end of the conversation as fits, the newest at the bottom, as in the chat. A phone's size and its
+    /// text size decide how much that is, so SwiftUI measures from much to little. The newest message gets the most
+    /// lines; the ones before it are there for what it's about.
     private func feed(_ messages: [ChannelMessages.Message]) -> some View {
-        let lines = size == .large ? 3 : 2
+        func rows(_ count: Int, _ newest: Int, _ others: Int) -> MessageRows {
+            MessageRows(messages: Array(messages.suffix(count)), newest: newest, others: others, now: now)
+        }
         return ViewThatFits(in: .vertical) {
             if size == .large {
-                MessageRows(messages: messages.suffix(9), lines: lines, now: now)
-                MessageRows(messages: messages.suffix(8), lines: lines, now: now)
-                MessageRows(messages: messages.suffix(7), lines: lines, now: now)
-                MessageRows(messages: messages.suffix(6), lines: lines, now: now)
-                MessageRows(messages: messages.suffix(5), lines: lines, now: now)
-                MessageRows(messages: messages.suffix(4), lines: lines, now: now)
+                rows(9, 4, 2)
+                rows(8, 4, 3)
+                rows(8, 4, 2)
+                rows(7, 4, 3)
+                rows(7, 4, 2)
+                rows(6, 4, 3)
+                rows(6, 4, 2)
+                rows(5, 4, 2)
+                rows(4, 4, 2)
             }
-            MessageRows(messages: messages.suffix(3), lines: lines, now: now)
-            MessageRows(messages: messages.suffix(2), lines: lines, now: now)
-            MessageRows(messages: messages.suffix(2), lines: 1, now: now)
-            MessageRows(messages: messages.suffix(1), lines: lines, now: now)
-            MessageRows(messages: messages.suffix(1), lines: 1, now: now)
+            rows(3, 2, 2)
+            rows(3, 2, 1)
+            rows(2, 3, 2)
+            rows(2, 2, 1)
+            rows(2, 1, 1)
+            rows(1, 2, 1)
+            rows(1, 1, 1)
         }
-        .frame(maxHeight: .infinity, alignment: size == .large ? .bottom : .top)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
 private struct MessageRows: View {
     let messages: [ChannelMessages.Message]
-    let lines: Int
+    /// How many lines the last message may have, and how many each of the others.
+    let newest: Int
+    let others: Int
     let now: Date
-
-    init(messages: ArraySlice<ChannelMessages.Message>, lines: Int, now: Date) {
-        self.messages = Array(messages)
-        self.lines = lines
-        self.now = now
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -88,7 +92,7 @@ private struct MessageRows: View {
                             .font(.footnote)
                             // What someone did ("started job j3") steps back behind what someone said.
                             .foregroundStyle(message.kind == "text" ? Theme.text : Theme.muted)
-                            .lineLimit(lines)
+                            .lineLimit(index == messages.count - 1 ? newest : others)
                             .written(message.text)
                             .privacySensitive()
                     }

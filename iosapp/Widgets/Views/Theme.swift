@@ -54,21 +54,32 @@ private extension UIColor {
     }
 }
 
-/// The lyre, in its small cut (docs/brand/mark-small.svg), drawn from the same numbers.
+/// The lyre, in its small cut (docs/brand/mark-small.svg), drawn from the same numbers. The file has clear space around
+/// it; here the lyre fills its frame, so that it lines up with the text under it.
 struct Mark: View {
     var size: CGFloat = 16
+
+    /// The part of the brand's 256 canvas the lyre is in: a square of this many units, this far from the edges.
+    static let extent: CGFloat = 186
+    static let inset: CGFloat = 35
 
     var body: some View {
         ZStack {
             ForEach(0..<6, id: \.self) { index in
-                LyreString(index: index).stroke(Theme.strings[index], style: StrokeStyle(lineWidth: 9 * size / 256, lineCap: .round))
+                LyreString(index: index).stroke(Theme.strings[index], style: StrokeStyle(lineWidth: 9 * size / Self.extent, lineCap: .round))
             }
             LyreFrame().fill(Theme.primary)
-            LyreFrame().stroke(Theme.primary, style: StrokeStyle(lineWidth: 6 * size / 256, lineJoin: .round))
+            LyreFrame().stroke(Theme.primary, style: StrokeStyle(lineWidth: 6 * size / Self.extent, lineJoin: .round))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
+}
+
+/// A point of the brand's canvas, in the frame the mark is drawn in.
+private func onMark(_ x: CGFloat, _ y: CGFloat, _ rect: CGRect) -> CGPoint {
+    let scale = rect.width / Mark.extent
+    return CGPoint(x: rect.minX + (x - Mark.inset) * scale, y: rect.minY + (y - Mark.inset) * scale)
 }
 
 private struct LyreString: Shape {
@@ -76,11 +87,10 @@ private struct LyreString: Shape {
     private static let ends: [(CGFloat, CGFloat)] = [(96.98, 85.04), (109.39, 102.22), (121.8, 119.41), (134.2, 136.59), (146.61, 153.78), (159.02, 170.96)]
 
     func path(in rect: CGRect) -> Path {
-        let scale = rect.width / 256
         let (top, bottom) = Self.ends[index]
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX + top * scale, y: rect.minY + 65 * scale))
-        path.addLine(to: CGPoint(x: rect.minX + bottom * scale, y: rect.minY + 189 * scale))
+        path.move(to: onMark(top, 65, rect))
+        path.addLine(to: onMark(bottom, 189, rect))
         return path
     }
 }
@@ -104,8 +114,7 @@ private struct LyreFrame: Shape {
     ]
 
     func path(in rect: CGRect) -> Path {
-        let scale = rect.width / 256
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * scale, y: rect.minY + y * scale) }
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { onMark(x, y, rect) }
         var path = Path()
         path.move(to: point(Self.start.0, Self.start.1))
         for c in Self.curves { path.addCurve(to: point(c[4], c[5]), control1: point(c[0], c[1]), control2: point(c[2], c[3])) }
@@ -199,24 +208,30 @@ struct CountPill: View {
     }
 }
 
-/// The line on top of a widget: the lyre, what this is, a count, and how old the answer is when that matters.
+/// The line on top of a widget: the lyre, what this is, a count, and at the end how old the answer is when that matters,
+/// or else who it is about.
 struct WidgetHeader: View {
     let title: String
     var count = 0
     var countColor: Color = Theme.primary
     var countTextColor: Color = Theme.onPrimary
     var note: String?
+    var faces: [AvatarStack.Face] = []
 
     var body: some View {
         HStack(spacing: 6) {
-            Mark(size: 16)
+            Mark(size: 15)
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
             if count > 0 { CountPill(count: count, color: countColor, textColor: countTextColor) }
             Spacer(minLength: 4)
-            if let note { AgeNote(text: note) }
+            if let note {
+                AgeNote(text: note)
+            } else if !faces.isEmpty {
+                AvatarStack(faces: faces, size: 20, limit: 5)
+            }
         }
     }
 }

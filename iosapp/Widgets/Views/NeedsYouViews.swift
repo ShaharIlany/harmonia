@@ -32,9 +32,9 @@ struct NeedsYouWidgetView<Answer: View>: View {
             if waiting.isEmpty {
                 NothingWaiting(note: note)
             } else if size == .small {
-                NeedsYouSmall(waiting: waiting, note: note)
-            } else if let first = waiting.first, first.canBeAnswered {
-                NeedsYouRequest(item: first, count: waiting.count, note: note, now: now, answer: answer)
+                NeedsYouSmall(waiting: waiting, note: note, now: now)
+            } else if waiting[0].canBeAnswered || waiting.count == 1 {
+                NeedsYouCard(waiting: waiting, note: note, now: now, answer: answer)
             } else {
                 NeedsYouList(waiting: waiting, note: note, now: now)
             }
@@ -46,8 +46,25 @@ extension Summary.Waiting {
     /// Allow or Deny settles it. A question needs words, so it opens the channel.
     var canBeAnswered: Bool { kind == .permission || kind == .tools }
 
-    /// The Mac shortens a long request itself, and marks that with "…".
-    var isCut: Bool { text.hasSuffix("…") }
+    /// Whether the text is all there is to it. The Mac shortens a long request itself, and marks that with "…". And a
+    /// command with invisible characters (one that reverses what follows it, say) may not be what it looks like.
+    var isWhole: Bool {
+        if text.hasSuffix("…") { return false }
+        return kind != .permission || !text.unicodeScalars.contains { $0.properties.generalCategory == .format || $0.properties.generalCategory == .control }
+    }
+
+    /// "#launch · 2 min". A direct chat is called what its teammate is called, which stands next to this already.
+    func place(at now: Date) -> String {
+        let age = Age.short(now.timeIntervalSince(date))
+        return channel.isEmpty || channel == agent ? age : "\(channel) · \(age)"
+    }
+
+    /// "wants to use Bash: bun test" in its two parts, for a permission.
+    var command: (action: String, detail: String)? {
+        guard kind == .permission, let colon = text.range(of: ": ") else { return nil }
+        let detail = String(text[colon.upperBound...])
+        return detail.isEmpty ? nil : (String(text[..<colon.lowerBound]), detail)
+    }
 
     var symbol: String {
         switch kind {
@@ -64,16 +81,10 @@ extension Array where Element == Summary.Waiting {
     /// the Mac gave.
     var blockingFirst: [Summary.Waiting] { filter(\.canBeAnswered) + filter { !$0.canBeAnswered } }
 
-    /// "Leo", "Leo and Emily", "Leo, Emily and 2 more".
-    var names: String {
+    /// Each teammate once.
+    var faces: [AvatarStack.Face] {
         var seen = Set<String>()
-        let names = map(\.agent).filter { seen.insert($0).inserted }
-        switch names.count {
-        case 0: return ""
-        case 1: return names[0]
-        case 2: return "\(names[0]) and \(names[1])"
-        default: return "\(names[0]), \(names[1]) and \(names.count - 2) more"
-        }
+        return filter { seen.insert($0.agentId).inserted }.map { .init(id: $0.agentId, name: $0.agent, emoji: $0.avatar) }
     }
 }
 
@@ -102,6 +113,7 @@ private struct NothingWaiting: View {
 private struct NeedsYouSmall: View {
     let waiting: [Summary.Waiting]
     let note: String?
+    let now: Date
 
     var body: some View {
         let first = waiting[0]
@@ -125,7 +137,7 @@ private struct NeedsYouSmall: View {
                 .lineLimit(2)
                 .written(first.text)
                 .privacySensitive()
-            Text(note ?? first.channel)
+            Text(note ?? first.place(at: now))
                 .font(.caption2)
                 .foregroundStyle(Theme.muted)
                 .lineLimit(1)
@@ -155,74 +167,102 @@ private struct KindBadge: View {
     }
 }
 
-/// A request with its two buttons.
-private struct NeedsYouRequest<Answer: View>: View {
-    let item: Summary.Waiting
-    let count: Int
+/// The first thing that waits, with its buttons: Allow and Deny for a request, Reply for a question. Who else waits is
+/// at the top, away from the buttons, so that it's clear what those answer.
+private struct NeedsYouCard<Answer: View>: View {
+    let waiting: [Summary.Waiting]
     let note: String?
     let now: Date
     let answer: (Summary.Waiting, Bool) -> Answer
 
+    private var item: Summary.Waiting { waiting[0] }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            WidgetHeader(title: "Needs you", count: count, countColor: Theme.warning, countTextColor: .black, note: note)
+            WidgetHeader(
+                title: "Needs you", count: waiting.count, countColor: Theme.warning, countTextColor: .black, note: note,
+                faces: Array(waiting.dropFirst()).faces.filter { $0.id != item.agentId })
             // Allow only shows next to the whole request. When the text doesn't fit, or the Mac cut it, what is missing
             // could be what matters, so the button becomes a way to read it.
             ViewThatFits(in: .vertical) {
-                if !item.isCut {
-                    VStack(alignment: .leading, spacing: 8) {
-                        request(whole: true)
-                        HStack(spacing: 8) {
-                            answer(item, false)
-                            answer(item, true)
-                        }
-                    }
+                if item.isWhole {
+                    if let command = item.command { card(whole: true, boxed(command.action, command.detail)) }
+                    card(whole: true, inline(whole: true))
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    request(whole: false)
-                    HStack(spacing: 8) {
-                        answer(item, false)
-                        if let url = DeepLink.channel(item.channelId) {
-                            Link(destination: url) { AnswerLabel(text: "Read it all", prominent: true) }
-                        }
-                    }
-                }
+                card(whole: false, inline(whole: false))
             }
-            .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder private func request(whole: Bool) -> some View {
-        let row = HStack(alignment: .top, spacing: 9) {
+    private func card(whole: Bool, _ request: some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let url = DeepLink.channel(item.channelId) {
+                Link(destination: url) { request }
+            } else {
+                request
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                if item.canBeAnswered { answer(item, false) }
+                if item.canBeAnswered && whole {
+                    answer(item, true)
+                } else if let url = DeepLink.channel(item.channelId) {
+                    Link(destination: url) { AnswerLabel(text: item.canBeAnswered ? "Read it all" : "Reply", prominent: true) }
+                }
+            }
+        }
+    }
+
+    /// The command in a box of its own, as on the Mac's card.
+    private func boxed(_ action: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Avatar(id: item.agentId, name: item.agent, emoji: item.avatar, size: 26)
+                Text("\(Text(item.agent).fontWeight(.semibold)) \(action)")
+                    .font(.footnote).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(item.place(at: now)).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
+            }
+            Text(detail)
+                .font(.caption.monospaced())
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .privacySensitive()
+                .invalidatableContent()
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Theme.fill.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    private func inline(whole: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
             Avatar(id: item.agentId, name: item.agent, emoji: item.avatar, size: 34)
                 .overlay(alignment: .bottomTrailing) { KindBadge(item: item) }
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Text(item.agent).font(.footnote.weight(.semibold)).foregroundStyle(Theme.text)
-                    Text("\(item.channel) · \(Age.short(now.timeIntervalSince(item.date)))").font(.caption2).foregroundStyle(Theme.muted)
+                    Text(item.place(at: now)).font(.caption2).foregroundStyle(Theme.muted)
                 }
                 .lineLimit(1)
                 Text(item.text)
                     .font(.footnote)
                     .foregroundStyle(Theme.text)
                     .lineLimit(whole ? nil : 2)
-                    .truncationMode(.middle) // how a command starts and how it ends say the most about it
+                    // How a command starts and how it ends say the most about it; a question is read from its start.
+                    .truncationMode(item.canBeAnswered ? .middle : .tail)
                     .fixedSize(horizontal: false, vertical: true)
                     .written(item.text)
                     .privacySensitive()
                     .invalidatableContent()
             }
         }
-        if let url = DeepLink.channel(item.channelId) {
-            Link(destination: url) { row }
-        } else {
-            row
-        }
     }
 }
 
-/// The face of Allow, Deny and "Read it all".
+/// The face of Allow, Deny, "Read it all" and Reply.
 struct AnswerLabel: View {
     let text: String
     let prominent: Bool
@@ -249,8 +289,6 @@ private struct NeedsYouList: View {
         VStack(alignment: .leading, spacing: 8) {
             WidgetHeader(title: "Needs you", count: waiting.count, countColor: Theme.warning, countTextColor: .black, note: note)
             ViewThatFits(in: .vertical) {
-                if waiting.count == 1 { rows(1, lines: 4) }
-                if waiting.count == 1 { rows(1, lines: 3) }
                 if waiting.count >= 3 { rows(3, lines: 1) }
                 if waiting.count == 2 { rows(2, lines: 2) }
                 rows(2, lines: 1)
@@ -279,7 +317,7 @@ private struct NeedsYouList: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Text(item.agent).font(.footnote.weight(.semibold)).foregroundStyle(Theme.text)
-                    Text("\(item.channel) · \(Age.short(now.timeIntervalSince(item.date)))").font(.caption2).foregroundStyle(Theme.muted)
+                    Text(item.place(at: now)).font(.caption2).foregroundStyle(Theme.muted)
                 }
                 .lineLimit(1)
                 Text(item.text)
@@ -344,7 +382,7 @@ private struct NeedsYouRectangular: View {
             case .ready(let summary, let freshness):
                 let waiting = summary.waiting.blockingFirst
                 if let first = waiting.first {
-                    Label(waiting.count == 1 ? "\(first.agent) needs you" : "\(waiting.count) need you", systemImage: first.symbol)
+                    Label(waiting.count == 1 ? "\(first.agent) needs you" : "\(waiting.count) waiting for you", systemImage: first.symbol)
                         .labelStyle(TightLabel())
                         .font(.headline)
                         .lineLimit(1)
@@ -385,7 +423,7 @@ private struct NeedsYouInline: View {
             if waiting.isEmpty {
                 Label("Nothing waits on you", systemImage: "checkmark")
             } else {
-                Label(waiting.count == 1 ? "\(waiting[0].agent) needs you" : "\(waiting.count) need you: \(waiting.names)", systemImage: waiting[0].symbol)
+                Label(waiting.count == 1 ? "\(waiting[0].agent) needs you" : "\(waiting.count) waiting for you", systemImage: waiting[0].symbol)
             }
         }
     }

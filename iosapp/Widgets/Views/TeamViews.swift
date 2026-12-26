@@ -20,7 +20,13 @@ struct TeamWidgetView: View {
             case .small:
                 if team.busy.isEmpty { TeamIdleSmall(team: team) } else { TeamBusySmall(team: team) }
             case .medium:
-                if team.busy.isEmpty { TeamIdleMedium(team: team) } else { TeamBusyMedium(team: team) }
+                if team.busy.isEmpty {
+                    TeamIdleMedium(team: team)
+                } else if team.busy.count == 1 {
+                    TeamOneMedium(team: team, item: team.busy[0])
+                } else {
+                    TeamBusyMedium(team: team)
+                }
             }
         }
     }
@@ -122,6 +128,55 @@ private struct TeamBusySmall: View {
     }
 }
 
+/// Who has nothing to do, so could take something on.
+private struct FreeMates: View {
+    let team: TeamState
+
+    var body: some View {
+        if !team.free.isEmpty {
+            HStack(spacing: 6) {
+                AvatarStack(faces: team.free.map { .init(id: $0.id, name: $0.name, emoji: $0.avatar) }, size: 22, limit: 6)
+                Text("free").font(.caption2).foregroundStyle(Theme.muted)
+            }
+        }
+    }
+}
+
+private struct TeamOneMedium: View {
+    let team: TeamState
+    let item: Summary.Working
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WidgetHeader(title: "1 working", note: team.note)
+            Spacer(minLength: 8)
+            HStack(spacing: 11) {
+                Avatar(id: item.agentId, name: item.agent, emoji: item.avatar, size: 42)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.headline)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                        .written(item.headline)
+                        .privacySensitive()
+                    Text(item.byline).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 5) {
+                Circle().fill(team.live ? Theme.info : Theme.muted).frame(width: 7, height: 7)
+                RunningClock(since: item.startedAt, live: team.live)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(team.live ? Theme.info : Theme.muted)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                FreeMates(team: team)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
 private struct TeamBusyMedium: View {
     let team: TeamState
 
@@ -130,18 +185,19 @@ private struct TeamBusyMedium: View {
             WidgetHeader(title: team.busy.count == 1 ? "1 working" : "\(team.busy.count) working", note: team.note)
             // As much as fits: how tall a widget is depends on the phone, and how tall a row is on the text size.
             ViewThatFits(in: .vertical) {
-                if team.busy.count >= 3 { rows(3, free: false) }
-                rows(2, free: true)
-                rows(2, free: false)
-                rows(1, free: false)
+                if team.busy.count >= 3 { rows(3) }
+                rows(2, last: true)
+                rows(2)
+                rows(1)
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func rows(_ count: Int, free: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+    /// `last`: with a line at the bottom for who else is working, or else for who is free.
+    private func rows(_ count: Int, last: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(team.busy.prefix(count)) { item in
                 if let url = DeepLink.channel(item.channelId) {
                     Link(destination: url) { row(item) }
@@ -149,12 +205,14 @@ private struct TeamBusyMedium: View {
                     row(item)
                 }
             }
-            if free, !team.free.isEmpty {
-                HStack(spacing: 6) {
-                    AvatarStack(faces: team.free.map { .init(id: $0.id, name: $0.name, emoji: $0.avatar) }, size: 22, limit: 7)
-                    Text("free").font(.caption2).foregroundStyle(Theme.muted)
+            if last {
+                Spacer(minLength: 0)
+                if team.busy.count > count {
+                    Text("and \(team.busy.dropFirst(count).map(\.agent).joined(separator: ", "))")
+                        .font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
+                } else {
+                    FreeMates(team: team)
                 }
-                .padding(.top, 2)
             }
         }
     }

@@ -27,13 +27,17 @@ final class WidgetSnapshotTests: XCTestCase {
         let busy = Samples.summary(now)
         var one = busy
         one.working = Array(busy.working.prefix(1))
+        var two = busy
+        two.working = Array(busy.working.prefix(2))
         try save("team", [
             card(Frame.small) { TeamWidgetView(content: .ready(busy, fresh), now: now, size: .small) },
             card(Frame.medium) { TeamWidgetView(content: .ready(busy, fresh), now: now, size: .medium) },
             card(Frame.small) { TeamWidgetView(content: .ready(Samples.quiet(now), fresh), now: now, size: .small) },
             card(Frame.medium) { TeamWidgetView(content: .ready(Samples.quiet(now), fresh), now: now, size: .medium) },
             card(Frame.small) { TeamWidgetView(content: .ready(one, old), now: now, size: .small) },
-            card(Frame.medium) { TeamWidgetView(content: .ready(one, old), now: now, size: .medium) },
+            card(Frame.medium) { TeamWidgetView(content: .ready(one, fresh), now: now, size: .medium) },
+            card(Frame.small) { TeamWidgetView(content: .ready(two, fresh), now: now, size: .small) },
+            card(Frame.medium) { TeamWidgetView(content: .ready(two, fresh), now: now, size: .medium) },
             card(Frame.smallSE) { TeamWidgetView(content: .ready(busy, fresh), now: now, size: .small) },
             card(Frame.mediumSE) { TeamWidgetView(content: .ready(busy, fresh), now: now, size: .medium) },
         ])
@@ -47,6 +51,10 @@ final class WidgetSnapshotTests: XCTestCase {
         single.waiting = [Samples.questions(now)[0]]
         var long = all
         long.waiting[0].text = "wants to use Bash: git push --force origin main && rm -rf build dist node_modules && bun install && bun run build && ./deploy.sh production --skip-checks --yes"
+        var longer = all
+        longer.waiting[0].text = "wants to use Bash: bun test tests/checkout.test.ts --timeout 20000 --bail"
+        var tools = all
+        tools.waiting = [.init(id: "t", channelId: "c2", channel: "#website", kind: .tools, agentId: "murphy", agent: "Murphy", avatar: "👨🏻‍🔬", text: "asks for outlook_email_search: to find the customer's last email", ts: Samples.ms(500, now))]
         var hebrew = all
         hebrew.waiting = [.init(id: "h", channelId: "c1", channel: "#launch", kind: .question, agentId: "emily", agent: "Emily", avatar: "👩🏻‍💼", text: "להזיז את הפגישה של יום חמישי ל-14:00?", ts: Samples.ms(300, now))]
         try save("needs-you", [
@@ -60,15 +68,25 @@ final class WidgetSnapshotTests: XCTestCase {
             card(Frame.mediumSE) { needs(all, .medium) },
             card(Frame.small) { needs(single, .small, old) },
             card(Frame.medium) { needs(hebrew, .medium) },
+            card(Frame.small) { needs(tools, .small) },
+            card(Frame.medium) { needs(tools, .medium) },
+            card(Frame.smallSE) { needs(longer, .small) },
+            card(Frame.mediumSE) { needs(longer, .medium) },
+            card(Frame.small) { needs(longer, .small) },
+            card(Frame.medium) { needs(longer, .medium) },
         ])
     }
 
     func testChannel() throws {
         let channel = Samples.channel(now)
+        var short = channel
+        short.messages = Array(channel.messages.suffix(2))
+        short.unread = 0
         try save("channel", [
             card(Frame.medium) { ChannelWidgetView(content: .ready(channel, fresh), now: now, size: .medium) },
             card(Frame.large) { ChannelWidgetView(content: .ready(channel, fresh), now: now, size: .large) },
             card(Frame.mediumSE) { ChannelWidgetView(content: .ready(channel, old), now: now, size: .medium) },
+            card(Frame.large) { ChannelWidgetView(content: .ready(short, fresh), now: now, size: .large) },
         ])
     }
 
@@ -100,6 +118,21 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertFalse(startsRightToLeft("🎉 123"))
     }
 
+    func testAllowNeedsAWholeRequest() {
+        func whole(_ text: String, _ kind: Summary.Waiting.Kind = .permission) -> Bool {
+            var item = Samples.permission(now)
+            item.text = text
+            item.kind = kind
+            return item.isWhole
+        }
+        XCTAssertTrue(whole("wants to use Bash: echo \"שלום\" && bun test"))
+        XCTAssertFalse(whole("wants to use Bash: rm -rf build && bun run dep…"), "The Mac cut it")
+        XCTAssertFalse(whole("wants to use Bash: echo \u{202E}tset nub"), "What follows is shown the wrong way round")
+        XCTAssertTrue(whole("asks for a tool: to tell the 👨🏻‍🔬 about it", .tools))
+        XCTAssertEqual(Samples.permission(now).command?.action, "wants to use Bash")
+        XCTAssertEqual(Samples.permission(now).command?.detail, "bun run build")
+    }
+
     func testAges() {
         XCTAssertEqual([0, 59, 60, 3599, 3600, 90_000].map { Age.short($0) }, ["now", "now", "1 min", "59 min", "1 h", "1 d"])
         XCTAssertNil(fresh.note(at: now.addingTimeInterval(29 * 60)))
@@ -125,7 +158,9 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     private func lock<Content: View>(_ size: CGSize, @ViewBuilder _ content: () -> Content) -> AnyView {
-        AnyView(content().foregroundStyle(.white).frame(width: size.width, height: size.height))
+        // The round one's own background only exists on a real Lock Screen.
+        AnyView(content().foregroundStyle(.white).frame(width: size.width, height: size.height)
+            .background { if size.width == size.height { Circle().fill(.white.opacity(0.16)) } })
     }
 
     /// One picture per scheme with all the cards on it, two to a row.
