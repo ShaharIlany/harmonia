@@ -65,6 +65,35 @@ jobs:
       - name: Unit tests
         run: iosapp/build.sh --test unit
 
+      # The proof that it works, and what it looks like: a Harmonia with canned teammates on this runner, and the app
+      # going through pairing, a chat, a notification and its settings (iosapp/Tests/UI).
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: A Harmonia to pair with
+        id: stub
+        run: |
+          bun install --frozen-lockfile
+          iosapp/Tests/stub-mac.sh "$RUNNER_TEMP/mac" && echo "up=true" >> "$GITHUB_OUTPUT" || [ $? = 3 ]
+      - name: Pair, chat and take pictures
+        if: steps.stub.outputs.up == 'true'
+        env:
+          TEST_RUNNER_HARMONIA_MAC: http://127.0.0.1:4776
+          TEST_RUNNER_HARMONIA_PHONE_ADDRESS: 127.0.0.1:4777
+        run: |
+          xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          iosapp/build.sh --test ui
+      - name: The pictures
+        if: always() && steps.stub.outputs.up == 'true'
+        run: |
+          iosapp/Tests/screenshots.sh build/ios/ui.xcresult screenshots
+          cp "$RUNNER_TEMP/mac/server.log" build/ios/logs/stub-server.log
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.stub.outputs.up == 'true'
+        with:
+          name: ios-screenshots
+          path: screenshots
+
       - name: Logs
         if: failure()
         uses: actions/upload-artifact@v4
