@@ -69,12 +69,13 @@ struct AnswerRequestIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         guard let link = LinkStore.load() else { return .result() }
-        let client = HarmoniaClient(link: link)
         do {
-            if tools {
-                try await client.answerTools(channel: channelId, messageId: messageId, allow: allow)
-            } else {
-                try await client.answerPermission(channel: channelId, messageId: messageId, allow: allow)
+            try await MacRoute(link: link).ask { mac in
+                if tools {
+                    try await mac.answerTools(channel: channelId, messageId: messageId, allow: allow)
+                } else {
+                    try await mac.answerPermission(channel: channelId, messageId: messageId, allow: allow)
+                }
             }
             WidgetCache.shared.forgetWaiting(messageId)
         } catch let error as HarmoniaError where error.status == 404 || error.status == 409 {

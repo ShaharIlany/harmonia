@@ -32,7 +32,7 @@ actor Loader {
             // A Mac that just didn't answer won't answer this either, and a widget's time is short.
             if freshness.reachable, let link = LinkStore.load() {
                 do {
-                    let answer = try await HarmoniaClient(link: link).messages(channel: id, limit: 12)
+                    let answer = try await MacRoute(link: link).ask { try await $0.messages(channel: id, limit: 12) }
                     if Self.isStill(link) { WidgetCache.shared.save(answer) }
                     return .ready(Self.snapshot(answer, unread: known?.unread ?? 0), Freshness(fetchedAt: Date(), reachable: true))
                 } catch let error as HarmoniaError where error.isUnpaired {
@@ -63,7 +63,7 @@ actor Loader {
             return LinkStore.isPaired ? kept(mac: "Your Mac") : .unpaired
         }
         do {
-            let summary = try await HarmoniaClient(link: link).summary()
+            let summary = try await MacRoute(link: link).ask { try await $0.summary() }
             if isStill(link) { WidgetCache.shared.save(summary) }
             return .ready(summary, Freshness(fetchedAt: Date(), reachable: true))
         } catch let error as HarmoniaError where error.isUnpaired {

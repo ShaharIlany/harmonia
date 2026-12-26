@@ -13,7 +13,14 @@ final class StubProtocol: URLProtocol {
     }
 
     static var answer: (URLRequest) throws -> (Int, Data) = { _ in (200, Data("{}".utf8)) }
-    static var seen: [Seen] = []
+    static var seen: [Seen] {
+        get { lock.withLock { kept } }
+        set { lock.withLock { kept = newValue } }
+    }
+
+    /// Requests that run side by side arrive on different threads.
+    private static let lock = NSLock()
+    private static var kept: [Seen] = []
 
     static func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -38,7 +45,8 @@ final class StubProtocol: URLProtocol {
 
     override func startLoading() {
         // URLSession turns a request's body into a stream before a protocol sees it.
-        Self.seen.append(Seen(request: request, body: request.httpBody ?? Self.readAll(request.httpBodyStream)))
+        let seen = Seen(request: request, body: request.httpBody ?? Self.readAll(request.httpBodyStream))
+        Self.lock.withLock { Self.kept.append(seen) }
         do {
             let (status, data) = try Self.answer(request)
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!

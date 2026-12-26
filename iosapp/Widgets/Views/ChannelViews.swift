@@ -68,7 +68,8 @@ private struct MessageRows: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                 // The next message of the same person goes under the first, without the face and the name again.
-                let follows = index > 0 && messages[index - 1].author == message.author
+                // The name counts too: an app that posts for the user has the user's id and a name of its own.
+                let follows = index > 0 && messages[index - 1].author == message.author && messages[index - 1].authorName == message.authorName
                 HStack(alignment: .top, spacing: 9) {
                     if follows {
                         Color.clear.frame(width: 26, height: 1)
@@ -85,7 +86,8 @@ private struct MessageRows: View {
                         }
                         Text(message.text)
                             .font(.footnote)
-                            .foregroundStyle(Theme.text)
+                            // What someone did ("started job j3") steps back behind what someone said.
+                            .foregroundStyle(message.kind == "text" ? Theme.text : Theme.muted)
                             .lineLimit(lines)
                             .written(message.text)
                             .privacySensitive()

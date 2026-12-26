@@ -42,6 +42,13 @@ public enum LinkStore {
     /// Whether a pairing was saved, even if its token can't be read right now.
     public static var isPaired: Bool { storage.details() != nil }
 
+    /// Every address the Mac had when this phone paired (the Wi-Fi, Tailscale). MacRoute tries them when the Mac doesn't
+    /// answer at the link's own. Save the link first: a new pairing forgets the old one's addresses.
+    public static var addresses: [URL] {
+        get { storage.addresses }
+        set { storage.addresses = newValue }
+    }
+
     static var storage: LinkStorage {
         LinkStorage(defaults: UserDefaults(suiteName: appGroup) ?? .standard, vault: PlatformVault(accessGroup: appGroup))
     }
@@ -62,6 +69,28 @@ struct LinkStorage {
 
     static let key = "harmonia.link"
 
+    private static let addressesKey = "harmonia.addresses"
+    private static let routeKey = "harmonia.route"
+
+    var addresses: [URL] {
+        get { (defaults.stringArray(forKey: Self.addressesKey) ?? []).compactMap(URL.init(string:)) }
+        nonmutating set { defaults.set(newValue.map(\.absoluteString), forKey: Self.addressesKey) }
+    }
+
+    /// The address that answered last, when it wasn't the link's own. Kept apart from the link, because the app's page
+    /// keeps pins and mutes per address: a widget that refreshed away from home must not move the app too.
+    var route: URL? {
+        get { defaults.string(forKey: Self.routeKey).flatMap(URL.init(string:)) }
+        nonmutating set { defaults.set(newValue?.absoluteString, forKey: Self.routeKey) }
+    }
+
+    /// What belongs to one pairing only.
+    private func forgetPairing() {
+        WidgetCache(defaults: defaults).clear()
+        defaults.removeObject(forKey: Self.addressesKey)
+        defaults.removeObject(forKey: Self.routeKey)
+    }
+
     func details() -> Details? {
         guard let data = defaults.data(forKey: Self.key) else { return nil }
         return try? JSONDecoder().decode(Details.self, from: data)
@@ -76,7 +105,7 @@ struct LinkStorage {
     func save(_ link: ServerLink) {
         let details = Details(url: link.url, serverName: link.serverName, user: link.user, deviceId: link.deviceId)
         // Another Mac, or a new pairing: what the widgets kept from the old one must not show up again.
-        if self.details()?.deviceId != link.deviceId { WidgetCache(defaults: defaults).clear() }
+        if self.details()?.deviceId != link.deviceId { forgetPairing() }
         vault.write(link.token)
         defaults.set(try? JSONEncoder().encode(details), forKey: Self.key)
     }
@@ -84,7 +113,7 @@ struct LinkStorage {
     func clear() {
         vault.erase()
         defaults.removeObject(forKey: Self.key)
-        WidgetCache(defaults: defaults).clear()
+        forgetPairing()
     }
 }
 

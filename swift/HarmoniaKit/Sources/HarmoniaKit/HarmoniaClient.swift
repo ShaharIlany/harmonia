@@ -37,13 +37,36 @@ public struct HarmoniaClient: Sendable {
 
     // MARK: Before pairing
 
-    /// Asks an address whether a Harmonia answers there.
-    public static func hello(_ url: URL, session: URLSession = .shared) async throws -> Hello {
-        // Shorter still: pairing tries several addresses one after another, and most of them won't answer.
-        let request = makeRequest(url, "/mobile/hello", timeout: 4)
+    /// Asks an address whether a Harmonia answers there. Through the tunnel, which the whole internet can reach, only a
+    /// paired phone gets an answer: that takes its token.
+    public static func hello(_ url: URL, token: String? = nil, session: URLSession = .shared) async throws -> Hello {
+        // Shorter still: several addresses are tried, and most of them won't answer.
+        var request = makeRequest(url, "/mobile/hello", timeout: 4)
+        request.httpShouldHandleCookies = false
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         let hello: Hello = try await decode(perform(request, session: session, name: url.host ?? "the Mac"))
         guard hello.app == "harmonia" else { throw HarmoniaError(message: "Something else than Harmonia answers at that address.", status: 200) }
         return hello
+    }
+
+    /// The first of these addresses where a Harmonia answers. `token` is this phone's, once it's paired, for the tunnel;
+    /// a plain address is asked without it, since on another network that address may belong to someone else's machine.
+    public static func firstAnswering(_ urls: [URL], token: String? = nil, session: URLSession = .shared) async -> URL? {
+        await withTaskGroup(of: URL?.self) { group in
+            for url in urls {
+                group.addTask {
+                    let secure = url.scheme?.lowercased() == "https"
+                    return (try? await hello(url, token: secure ? token : nil, session: session)) == nil ? nil : url
+                }
+            }
+            for await found in group {
+                if let found {
+                    group.cancelAll()
+                    return found
+                }
+            }
+            return nil
+        }
     }
 
     /// Trades the code shown on the Mac for this phone's own token. The Mac shows that token only this once.
