@@ -29,7 +29,11 @@ targets:
   Harmonia:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - path: App
+        excludes: [PrivacyInfo.xcprivacy]
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: HarmoniaKit
       - target: HarmoniaWidgets
@@ -81,7 +85,10 @@ targets:
   HarmoniaWidgets:
     type: app-extension
     platform: iOS
-    sources: [Widgets]
+    sources:
+      - path: Widgets
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: HarmoniaKit
     settings:

@@ -18,6 +18,10 @@ final class ProjectTests: XCTestCase {
     let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
     let names = try FileManager.default.contentsOfDirectory(atPath: plugins.path)
     XCTAssertTrue(names.contains("HarmoniaWidgets.appex"), "\(names)")
+    // Apple asks for a privacy manifest in both.
+    XCTAssertNotNil(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
+    let widgets = Bundle(url: plugins.appendingPathComponent("HarmoniaWidgets.appex"))
+    XCTAssertNotNil(widgets?.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
   }
 
   func testIOSIsToldWhatTheAppNeeds() {
