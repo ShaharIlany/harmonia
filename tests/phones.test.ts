@@ -19,6 +19,7 @@ async function until(ok: () => Promise<unknown> | unknown, ms = 10_000) {
   return false;
 }
 
+const SLACK_CODE = "slack-code-7391";
 const JSON_TYPE = { "content-type": "application/json" };
 const here = () => ({ Origin: mac, ...JSON_TYPE });
 /** A call from the page on the Mac: its status and body. */
@@ -79,6 +80,8 @@ beforeAll(async () => {
   const agents = join(tmp, "home", ".claude", "agents");
   mkdirSync(agents, { recursive: true });
   for (const f of readdirSync(join(ROOT, "agents"))) writeFileSync(join(agents, f), readFileSync(join(ROOT, "agents", f), "utf8").split("\r\n").join("\n"));
+  // A Slack app that's set up and waits for you to send it its code.
+  writeFileSync(join(tmp, "data", "slack.json"), JSON.stringify({ config: { enabled: false, pairCode: SLACK_CODE, teamName: "Acme" }, links: [], asks: [] }));
   const [port, phonePort] = [freePort(), freePort()];
   mac = `http://127.0.0.1:${port}`;
   net = `http://127.0.0.1:${phonePort}`;
@@ -355,6 +358,27 @@ test("a phone sends, sees the answer live, and answers a permission card; it nev
   feed.ws.close();
   expect(await until(async () => !(await atMac("/api/mobile")).body.devices.find((d: any) => d.id === device.id).online)).toBe(true);
 }, 30_000);
+
+test("a phone isn't shown Slack's pairing code either, which would let someone else in there", async () => {
+  const { token } = await newPhone();
+  const feed = socket(wsUrl(), bearer(token));
+  const page = socket(wsUrl(mac), { Origin: mac });
+  expect((await feed.opened) && (await page.opened)).toBe(true);
+  for (const path of ["/api/state", "/api/slack"]) {
+    expect((await atMac(path)).body.slack.pairCode).toBe(SLACK_CODE);
+    const seen = (await call(path, bearer(token))).body;
+    expect(seen.slack.team).toBe("Acme");
+    expect(JSON.stringify(seen)).not.toContain(SLACK_CODE);
+  }
+  // A new code goes out as an event.
+  const code = (await atMac("/api/slack/repair", {})).body.slack.pairCode;
+  expect(code).toBeTruthy();
+  expect(await until(() => [page, feed].every((x) => x.got.some((e) => e.type === "slack")))).toBe(true);
+  expect(JSON.stringify(page.got)).toContain(code);
+  expect(JSON.stringify(feed.got)).not.toContain(code);
+  page.ws.close();
+  feed.ws.close();
+});
 
 test("a removed phone is out at once: its connection, its token and its cookie", async () => {
   const { token, device } = await newPhone("Lost phone");

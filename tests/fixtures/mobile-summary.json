@@ -1,0 +1,163 @@
+{
+  "user": "Alex",
+  "at": 1766710000000,
+  "server": {
+    "name": "Alex’s MacBook",
+    "version": "2.3.1"
+  },
+  "badge": 6,
+  "waiting": [
+    {
+      "id": "launch-1a2b3c-m9",
+      "channelId": "launch-1a2b3c",
+      "channel": "#launch",
+      "kind": "permission",
+      "agentId": "elliot",
+      "agent": "Elliot",
+      "avatar": "🧑🏻‍💻",
+      "text": "wants to use Bash: bun test",
+      "ts": 1766709880000
+    },
+    {
+      "id": "website-7a8b9c-m2",
+      "channelId": "website-7a8b9c",
+      "channel": "#website",
+      "kind": "tools",
+      "agentId": "murphy",
+      "agent": "Murphy",
+      "avatar": "👨🏻‍🔬",
+      "text": "asks for outlook_email_search: to find the customer's last email",
+      "ts": 1766709520000
+    },
+    {
+      "id": "dm-emily-4d5e6f-m2",
+      "channelId": "dm-emily-4d5e6f",
+      "channel": "Emily",
+      "kind": "question",
+      "agentId": "emily",
+      "agent": "Emily",
+      "avatar": "👩🏻‍💼",
+      "text": "@Alex, for six or for eight?",
+      "ts": 1766708200000
+    }
+  ],
+  "working": [
+    {
+      "agentId": "leo",
+      "agent": "Leo",
+      "avatar": "👨🏻‍🎨",
+      "channelId": "launch-1a2b3c",
+      "channel": "#launch",
+      "what": "job",
+      "jobId": "j3",
+      "title": "Fix the login page",
+      "since": 1766709040000
+    },
+    {
+      "agentId": "sherlock",
+      "agent": "Sherlock",
+      "avatar": "🕵🏻‍♂️",
+      "channelId": "website-7a8b9c",
+      "channel": "#website",
+      "what": "chat",
+      "since": 1766709940000
+    }
+  ],
+  "channels": [
+    {
+      "id": "launch-1a2b3c",
+      "name": "launch",
+      "label": "#launch",
+      "dm": false,
+      "unread": 3,
+      "last": {
+        "author": "elliot",
+        "authorName": "Elliot",
+        "avatar": "🧑🏻‍💻",
+        "kind": "permission",
+        "text": "wants to use Bash: bun test",
+        "ts": 1766709880000
+      }
+    },
+    {
+      "id": "website-7a8b9c",
+      "name": "website",
+      "label": "#website",
+      "dm": false,
+      "unread": 2,
+      "last": {
+        "author": "guest",
+        "authorName": "Robin",
+        "kind": "text",
+        "text": "Looks good to me",
+        "ts": 1766709760000
+      }
+    },
+    {
+      "id": "dm-emily-4d5e6f",
+      "name": "dm-emily",
+      "label": "Emily",
+      "dm": true,
+      "unread": 1,
+      "last": {
+        "author": "emily",
+        "authorName": "Emily",
+        "avatar": "👩🏻‍💼",
+        "kind": "text",
+        "text": "@Alex, for six or for eight?",
+        "ts": 1766708200000
+      }
+    },
+    {
+      "id": "ideas-0d1e2f",
+      "name": "ideas",
+      "label": "#ideas",
+      "dm": false,
+      "unread": 0
+    }
+  ],
+  "team": [
+    {
+      "id": "dali",
+      "name": "Dali",
+      "avatar": "🧙🏻‍♂️",
+      "role": "Customer success",
+      "status": "idle"
+    },
+    {
+      "id": "leo",
+      "name": "Leo",
+      "avatar": "👨🏻‍🎨",
+      "role": "Architecture",
+      "status": "working"
+    },
+    {
+      "id": "elliot",
+      "name": "Elliot",
+      "avatar": "🧑🏻‍💻",
+      "role": "Code",
+      "status": "waiting"
+    },
+    {
+      "id": "sherlock",
+      "name": "Sherlock",
+      "avatar": "🕵🏻‍♂️",
+      "role": "Code review",
+      "status": "working"
+    },
+    {
+      "id": "murphy",
+      "name": "Murphy",
+      "avatar": "👨🏻‍🔬",
+      "role": "QA",
+      "status": "waiting"
+    },
+    {
+      "id": "emily",
+      "name": "Emily",
+      "avatar": "👩🏻‍💼",
+      "role": "Secretary",
+      "status": "waiting"
+    }
+  ]
+}

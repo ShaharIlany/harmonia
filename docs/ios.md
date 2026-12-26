@@ -5,6 +5,102 @@ the Mac app shows, laid out for a phone. Your team keeps working on the Mac; the
 from it. There's no cloud service in between, so the phone has to reach the Mac: on the same Wi-Fi, or anywhere with
 [Tailscale](https://tailscale.com) on both.
 
+## On the Mac
+
+### Turn phone access on
+
+Click **Phones off** at the bottom left of the sidebar, then **Turn on**. It's off until you do, and until then nothing
+outside the Mac can reach Harmonia. While it's on, Harmonia listens for phones on port 4750, and the page lists the
+addresses a phone can use: the Mac's `.local` name, its address on your network, and its Tailscale address if it has
+one. The Mac also announces itself on the local network (Bonjour), so the app can list it.
+
+The Mac has to be awake, with Harmonia open. macOS may ask whether Harmonia may accept incoming connections (when its
+firewall is on) or find devices on your local network: allow both. Phone access stays on across restarts and updates,
+until you click **Turn off**, which also cuts off every phone that's connected.
+
+If the page says the port is in use, set another one in Settings (`mobilePort`), and pair again: a phone keeps looking
+for the port it was paired on.
+
+### Pair a phone
+
+Click **Pair a phone** and scan the QR code with the app, or type the 8 characters under it. The code works for one
+phone and for 5 minutes, and stops working after 5 wrong tries. The phone then shows up under **Your phones**, with when
+it was last here. **Remove** cuts it off at once, and it has to be paired again to come back.
+
+The phone has to be on the same network as the Mac to pair, or on the same Tailscale network. Scan the QR code when you
+can: a Mac you pick from the app's list is only as real as the name it goes by (see [below](#how-its-kept-safe)).
+
+### What a phone can and can't do
+
+A paired phone can do what you do in the chat: read every channel and DM, write to the teammates, answer their
+questions, allow or deny what they ask for, start and stop jobs, make and archive channels, and change a teammate's
+settings. Since the teammates run commands and change files on your Mac, **a paired phone can do that through them. Only
+pair a phone that's yours, and that has a passcode.**
+
+Some things stay at the Mac, and answer a phone with "That's only available on the Mac.":
+
+- letting anyone or anything else in: pairing and removing phones, phone access itself, senders, the tunnel, and setting
+  up Slack (a phone also isn't shown Slack's pairing code or a Cloudflare login link)
+- Harmonia's settings, restarting it, installing an update, signing in to Claude
+- whatever opens a window on the Mac: a session in the Claude app, a folder, a task in Chrome, a file in its app
+
+So whoever finds an unlocked phone can use Harmonia until you remove the phone, but can't use it to get back in after.
+
+### Away from home
+
+With [Tailscale](https://tailscale.com) on the Mac and on the phone there's nothing to set up here: the page lists the
+Mac's Tailscale address, and the connection is encrypted all the way.
+
+Or let phones in through the sidebar's tunnel (see [MCP](mcp.md)): **Let phones in through the tunnel** on the Phones
+page. The tunnel's address is on the internet, so it still answers nothing but `/mcp` to anyone without a paired phone's
+token, and it can't be used to pair. Without a domain of your own the address changes each time the tunnel starts, and
+the phone has to learn the new one by pairing again, so give the tunnel a fixed address first.
+
+### Notifications while the app is closed
+
+Only Apple can wake an app that's closed, and it takes notifications only from the holder of a push key. Harmonia sends
+them from your Mac to Apple itself, with your own key. It needs a paid Apple Developer account:
+
+1. On [developer.apple.com](https://developer.apple.com/account/resources/authkeys/list), under Certificates,
+   Identifiers & Profiles → **Keys**, make a key with **Apple Push Notifications service (APNs)** turned on. If it asks
+   for an environment, pick both sandbox and production: an app run from Xcode uses the first, TestFlight the second.
+2. Download the `AuthKey_….p8` file. Apple gives it to you once. Keep it somewhere only you can read, and out of the
+   folders your teammates work in.
+3. In Harmonia's Settings, fill in `apnsKeyFile` (the file's path), `apnsKeyId` (the key's 10 characters) and
+   `apnsTeamId` (your team's, under Membership). No restart.
+4. Open the app on the phone, allow notifications, and click **Send a test** next to the phone on the Phones page. If it
+   doesn't arrive, the page says why.
+
+The app has to be your own build, with push notifications turned on for its id ([below](#on-your-own-iphone)). A push
+carries the notification's words through Apple's servers: who wrote, the channel, and the first 180 characters. A phone
+that has Harmonia in front gets no push, because its page shows the message.
+
+### How it's kept safe
+
+- **Nothing is open by default.** Harmonia's own port only answers programs on the Mac, as before. Phones have a port of
+  their own that exists only while phone access is on, and answers only addresses on the Mac's own networks, also if
+  your router forwards the port to the internet.
+- **Everyone is a stranger until they show a token.** Without one, the port says it's a Harmonia, its version, the
+  Mac's name and yours, and takes a pairing code. Whatever else a request claims, also that it comes from the Mac, changes nothing.
+- **The code can't be guessed.** It's 1 of about a trillion, with 5 tries, and there is none unless you've just asked for
+  one.
+- **Each phone has its own token**, 256 random bits. The Mac keeps only its SHA-256, in `devices.json` in the data folder,
+  which only you can read. The phone keeps the token in its Keychain.
+- **Web pages can't use your phone's access.** A page you visit, on the phone or the Mac, can't pair, can't read
+  anything, and can't act with a cookie the app's page has: changes and the live feed only work from the page's own
+  address.
+
+What it doesn't protect you from:
+
+- **Your own Wi-Fi isn't encrypted by Harmonia.** On the local network the phone and the Mac talk plain HTTP. Someone
+  who can listen in on that network (a public Wi-Fi, or a network with people on it you don't trust) can read the chat
+  and copy the phone's token, and use Harmonia as that phone. At home behind a Wi-Fi password that's a small risk.
+  Anywhere else, use Tailscale, and leave phone access off when you don't need it.
+- **A fake Mac.** On a network like that, someone can announce a Mac with your Mac's name, and pass on the code you type
+  into it to the real one. The QR code holds the real Mac's addresses, so scan that. After pairing, look at **Your
+  phones**: a phone there that isn't yours has to go.
+- **A lost, unlocked phone.** Remove it on the Mac.
+
 ## The app on the phone
 
 **Pairing.** The first screen lists the Macs on your Wi-Fi that have phone access on. Pick yours and type the code it

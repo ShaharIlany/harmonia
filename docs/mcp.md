@@ -57,8 +57,10 @@ back by itself when Harmonia restarts or updates (the `tunnelOn` setting, which
 the button sets and clears), with a new address; stopping it keeps it off. The
 tunnel stops when Harmonia quits (or crashes). cloudflared forwards to a port of
 its own that answers only `/mcp`, so the page, its API and its live feed can't
-be reached through it. It needs cloudflared (`brew install cloudflared`);
-without it, the button shows that command.
+be reached through it. (The exception is yours to make: paired phones can come
+in through it once you [let them](ios.md#away-from-home), each with its own
+token.) It needs cloudflared (`brew install cloudflared`); without it, the
+button shows that command.
 
 ### An address that stays the same
 

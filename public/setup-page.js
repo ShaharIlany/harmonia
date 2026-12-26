@@ -20,6 +20,12 @@
     updateRepo: "Update repo",
     voiceLanguages: "Voice note languages",
     permissionMode: "Permissions for new channels",
+    mobileOn: "Phone access",
+    mobilePort: "Port for phones",
+    mobileTunnel: "Phones through the tunnel",
+    apnsKeyFile: "Apple push key",
+    apnsKeyId: "Apple push key id",
+    apnsTeamId: "Apple team id",
   };
   const MODES = { bypass: "Run everything without asking", acceptEdits: "Edit files freely, ask before commands", ask: "Ask before edits and commands" };
 

@@ -1,0 +1,70 @@
+{
+  "channel": {
+    "id": "launch-1a2b3c",
+    "name": "launch",
+    "label": "#launch",
+    "dm": false
+  },
+  "messages": [
+    {
+      "id": "launch-1a2b3c-m1",
+      "author": "system",
+      "authorName": "Harmonia",
+      "kind": "text",
+      "text": "Paused after 8 turns. Reply to keep the team going.",
+      "ts": 1766704600000
+    },
+    {
+      "id": "launch-1a2b3c-m2",
+      "author": "user",
+      "authorName": "Alex",
+      "kind": "text",
+      "text": "Where are we with the launch ?",
+      "ts": 1766706400000
+    },
+    {
+      "id": "launch-1a2b3c-m4",
+      "author": "leo",
+      "authorName": "Leo",
+      "avatar": "👨🏻‍🎨",
+      "kind": "text",
+      "text": "Almost there - the login page is broken - the rest is fine",
+      "ts": 1766706520000
+    },
+    {
+      "id": "launch-1a2b3c-m5",
+      "author": "user",
+      "authorName": "Claude Duet",
+      "kind": "text",
+      "text": "Nightly build passed",
+      "ts": 1766707000000
+    },
+    {
+      "id": "launch-1a2b3c-m6",
+      "author": "leo",
+      "authorName": "Leo",
+      "avatar": "👨🏻‍🎨",
+      "kind": "job",
+      "text": "started job j3: Fix the login page",
+      "ts": 1766709040000
+    },
+    {
+      "id": "launch-1a2b3c-m7",
+      "author": "elliot",
+      "authorName": "Elliot",
+      "avatar": "🧑🏻‍💻",
+      "kind": "job",
+      "text": "started job j2: Run the tests",
+      "ts": 1766709400000
+    },
+    {
+      "id": "launch-1a2b3c-m9",
+      "author": "elliot",
+      "authorName": "Elliot",
+      "avatar": "🧑🏻‍💻",
+      "kind": "permission",
+      "text": "wants to use Bash: bun test",
+      "ts": 1766709880000
+    }
+  ]
+}

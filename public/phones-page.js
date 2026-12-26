@@ -171,7 +171,7 @@
   });
 
   window.PhonesPage = {
-    /** After a reconnect: the server may have restarted, and a phone left or came meanwhile. */
+    /** The sidebar's light, once the page is up and after a reconnect (app.js). Not on a phone: it would be refused. */
     load,
     /** The state changed: a phone paired, connected or left, or another window changed something. */
     update: set,
@@ -181,6 +181,4 @@
       load();
     },
   };
-  // The sidebar's light. Not on a phone, which has no business here and would only be refused.
-  if (window.HarmoniaNative?.platform !== "ios") load();
 })();

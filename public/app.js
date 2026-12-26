@@ -1767,7 +1767,7 @@
     const link = (S.slackLinks || []).find((l) => l.channelId === c.id);
     const t = dmMate(c);
     const where = link && (link.kind === "dm" ? "your Slack DM" : link.kind === "mate" ? `your Slack DM with ${t ? t.name : "them"}` : link.kind === "group" ? "a Slack group DM" : `Slack #${link.name || "channel"}`);
-    el.innerHTML = `${t ? `<span>${esc(t.role)}</span>·` : ""}${ic("folder", "xs")}<span>${esc(c.cwd.replace(/^\/Users\/[^/]+/, "~"))}</span>${link ? `<span>· linked to ${esc(where)}</span>` : ""}${permissionHtml(c)}`;
+    el.innerHTML = `${t ? `<span>${esc(t.role)}</span>${away() ? "" : "·"}` : ""}${away() ? "" : `${ic("folder", "xs")}<span>${esc(c.cwd.replace(/^\/Users\/[^/]+/, "~"))}</span>`}${link ? `<span>· linked to ${esc(where)}</span>` : ""}${permissionHtml(c)}`;
     el.title = c.cwd;
   }
 
@@ -2584,6 +2584,7 @@
     // its defaults mustn't undo what the Mac already knows.
     if (store.get("harmonia:notify") || store.get("harmonia:muted")) tellPrefs();
     refreshCli();
+    if (!away()) window.PhonesPage.load();
     // Something Harmonia needs is missing: open the page that says what.
     if (!away()) api("/api/setup").then((r) => r.checks.some((c) => !c.ok && !c.info) && openSetup()).catch(() => {});
   }
@@ -2610,6 +2611,8 @@
   }
   vv?.addEventListener("resize", () => (fitKeyboard(), autosize()));
   vv?.addEventListener("scroll", fitKeyboard);
+  // The composer takes its height from the thread (a second line, a file, a reply): the end stays in view if you were there.
+  new ResizeObserver(() => TOUCH.matches && stuck && S.view === "channel" && toBottom()).observe($("messages"));
 
   connect();
   window.addEventListener("resize", autosize);

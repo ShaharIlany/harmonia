@@ -1,0 +1,12 @@
+{
+  "token": "hmp_0123456789012345678901234567890123456789abc",
+  "device": {
+    "id": "0a1b2c3d",
+    "name": "Alex’s iPhone"
+  },
+  "user": "Alex",
+  "server": {
+    "name": "Alex’s MacBook",
+    "version": "2.3.1"
+  }
+}
