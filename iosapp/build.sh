@@ -22,10 +22,24 @@ mkdir -p "$OUT/logs"
 
 command -v xcodebuild >/dev/null || { echo "This needs Xcode (the app, not only its command line tools)."; exit 1; }
 xcodebuild -version >/dev/null 2>&1 || { echo "Xcode isn't selected: sudo xcode-select -s /Applications/Xcode.app"; exit 1; }
-if ! command -v xcodegen >/dev/null; then
-  command -v brew >/dev/null || { echo "This needs XcodeGen: https://github.com/yonaskolb/XcodeGen#installing"; exit 1; }
-  echo "› installing xcodegen"
-  HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen >/dev/null
+# XcodeGen: the one you have, or this release of it, kept in build/ios/tools. Homebrew is only the way out when that
+# download fails: on GitHub's runners it sometimes stalls for minutes and gives up.
+XCODEGEN="$(command -v xcodegen || true)"
+if [ -z "$XCODEGEN" ]; then
+  V=2.44.1 TOOLS="$OUT/tools"
+  XCODEGEN="$TOOLS/xcodegen-$V/xcodegen/bin/xcodegen"
+  if [ ! -x "$XCODEGEN" ]; then
+    echo "› getting XcodeGen $V"
+    mkdir -p "$TOOLS/xcodegen-$V"
+    if curl -fsSL --retry 3 -o "$TOOLS/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/$V/xcodegen.zip" &&
+      ditto -x -k "$TOOLS/xcodegen.zip" "$TOOLS/xcodegen-$V" && [ -x "$XCODEGEN" ]; then
+      shasum -a 256 "$TOOLS/xcodegen.zip"
+    else
+      command -v brew >/dev/null || { echo "This needs XcodeGen: https://github.com/yonaskolb/XcodeGen#installing"; exit 1; }
+      HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+      XCODEGEN="$(command -v xcodegen)"
+    fi
+  fi
 fi
 
 # The version, like the Mac app's: a release's own, or the newest tag. Apple wants plain numbers, so commits past the tag
@@ -54,7 +68,7 @@ xcode() {
 }
 
 echo "› project"
-(cd iosapp && xcodegen generate --quiet)
+(cd iosapp && "$XCODEGEN" generate --quiet)
 [ "$MODE" = --project ] && { echo "Wrote iosapp/Harmonia.xcodeproj"; exit 0; }
 
 # The simulator to use: the one named, a booted iPhone, or the newest iPhone there is.
