@@ -227,6 +227,7 @@ private struct NeedsYouCard<Answer: View>: View {
             Text(detail)
                 .font(.caption.monospaced())
                 .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.leading) // a link centres its text
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .privacySensitive()
