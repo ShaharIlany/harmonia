@@ -181,7 +181,7 @@ struct AvatarStack: View {
                     .font(.system(size: size * 0.38, weight: .semibold))
                     .foregroundStyle(Theme.muted)
                     .frame(width: size, height: size)
-                    .background(Theme.fill, in: Circle())
+                    .plate(Theme.fill, in: Circle())
             }
         }
     }
@@ -259,7 +259,24 @@ struct TightLabel: LabelStyle {
     }
 }
 
+/// A filled shape under text. A tinted home screen gives the shape and the text the same colour, so there it is only
+/// faint: at full strength it would swallow what stands on it.
+private struct Plate<Outline: Shape>: ViewModifier {
+    let color: Color
+    let outline: Outline
+
+    @Environment(\.widgetRenderingMode) private var mode
+
+    func body(content: Content) -> some View {
+        content.background(mode == .fullColor ? color : color.opacity(0.15), in: outline)
+    }
+}
+
 extension View {
+    func plate(_ color: Color, in outline: some Shape) -> some View {
+        modifier(Plate(color: color, outline: outline))
+    }
+
     /// Text a person or a teammate wrote runs from the side its own language starts at, whatever the phone's is: a
     /// Hebrew message reads from the right on an English phone, as on the page.
     func written(_ text: String) -> some View {

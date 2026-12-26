@@ -216,9 +216,9 @@ private struct NeedsYouCard<Answer: View>: View {
 
     /// The command in a box of its own, as on the Mac's card.
     private func boxed(_ action: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                Avatar(id: item.agentId, name: item.agent, emoji: item.avatar, size: 26)
+                Avatar(id: item.agentId, name: item.agent, emoji: item.avatar, size: 24)
                 Text("\(Text(item.agent).fontWeight(.semibold)) \(action)")
                     .font(.footnote).foregroundStyle(Theme.text).lineLimit(1)
                 Spacer(minLength: 4)
@@ -232,8 +232,8 @@ private struct NeedsYouCard<Answer: View>: View {
                 .privacySensitive()
                 .invalidatableContent()
                 .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Theme.fill.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.vertical, 5)
+                .plate(Theme.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 

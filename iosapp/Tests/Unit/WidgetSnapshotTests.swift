@@ -115,7 +115,8 @@ final class WidgetSnapshotTests: XCTestCase {
     /// A tinted or clear home screen keeps only how opaque each pixel is and gives them all one colour. Drawn that way
     /// here, to see that nothing turns into a blob or disappears.
     func testTintedHomeScreen() throws {
-        let all = Samples.summary(now)
+        var all = Samples.summary(now)
+        all.waiting[0].text = "wants to use Bash: bun test tests/checkout.test.ts --timeout 20000 --bail"
         try save("tinted", schemes: [.dark], [
             tinted(Frame.small) { TeamWidgetView(content: .ready(all, fresh), now: now, size: .small) },
             tinted(Frame.medium) { TeamWidgetView(content: .ready(all, fresh), now: now, size: .medium) },
