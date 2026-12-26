@@ -1,6 +1,7 @@
 // Phone access (phones.ts) on the real server in stub mode: pairing, what a paired phone gets and may not do, and what
 // everyone else on the network, or a web page in a browser there, gets. Each attack named in docs/ios.md has a test here.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { connect } from "node:net";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ async function until(ok: () => Promise<unknown> | unknown, ms = 10_000) {
 }
 
 const SLACK_CODE = "slack-code-7391";
+const EMAIL = "alex@private.example"; // the Claude account the stand-in claude is signed in to
 const JSON_TYPE = { "content-type": "application/json" };
 const here = () => ({ Origin: mac, ...JSON_TYPE });
 /** A call from the page on the Mac: its status and body. */
@@ -76,6 +78,8 @@ beforeAll(async () => {
     // A stand-in cloudflared (as in tunnel.test.ts): it says an address and stays up.
     writeFileSync(join(bin, "cloudflared"), `#!/bin/sh\necho "$@" > "${bin}/args"\necho "INF |  https://quiet-fox-test.trycloudflare.com  |" >&2\nwhile :; do sleep 1; done\n`);
     chmodSync(join(bin, "cloudflared"), 0o755);
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\necho '{"loggedIn":true,"authMethod":"claude.ai","email":"${EMAIL}"}'\n`);
+    chmodSync(join(bin, "claude"), 0o755);
   }
   const agents = join(tmp, "home", ".claude", "agents");
   mkdirSync(agents, { recursive: true });
@@ -85,11 +89,13 @@ beforeAll(async () => {
   const [port, phonePort] = [freePort(), freePort()];
   mac = `http://127.0.0.1:${port}`;
   net = `http://127.0.0.1:${phonePort}`;
-  server = Bun.spawn([process.execPath, "server.ts"], {
+  // With as few file descriptors as macOS may give an app, so that every test here also shows they're enough.
+  const few = posix ? ["/bin/sh", "-c", 'ulimit -n 256; exec "$0" "$@"'] : [];
+  server = Bun.spawn([...few, process.execPath, "server.ts"], {
     cwd: ROOT,
     stdout: "ignore",
     stderr: "ignore",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PORT: String(port), HARMONIA_MOBILE_PORT: String(phonePort), HARMONIA_STUB: "1", HARMONIA_USER: "Alex", HARMONIA_DATA: join(tmp, "data"), USERPROFILE: join(tmp, "home"), HOME: join(tmp, "home"), CLAUDE_CONFIG_DIR: join(tmp, "home", ".claude") },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PORT: String(port), HARMONIA_MOBILE_PORT: String(phonePort), HARMONIA_STUB: "1", HARMONIA_APNS_HOST: "127.0.0.1:1", HARMONIA_USER: "Alex", HARMONIA_DATA: join(tmp, "data"), USERPROFILE: join(tmp, "home"), HOME: join(tmp, "home"), CLAUDE_CONFIG_DIR: join(tmp, "home", ".claude") },
   });
   expect(await until(() => fetch(`${mac}/`).then((r) => r.ok, () => false), 20_000)).toBe(true);
 }, 30_000);
@@ -276,6 +282,7 @@ test("what's only for the Mac is refused to a paired phone, and changes nothing"
   const refused = [
     ["GET", "/api/mobile"], ["POST", "/api/mobile/on"], ["POST", "/api/mobile/tunnel"], ["POST", "/api/mobile/pair/start"], ["POST", "/api/mobile/pair/cancel"],
     ["GET", "/api/mobile/pair/start"], ["POST", `/api/mobile/devices/${before.devices[0].id}/delete`], ["POST", `/api/mobile/devices/${device.id}/test`],
+    ["GET", "/api/settings"], ["GET", "/api/setup"], ["GET", "/api/senders"], ["GET", "/api/tunnel"], ["GET", "/api/slack"], ["GET", "/api/update/check"], ["POST", "/api/update/check"], ["PUT", "/api/settings"], ["HEAD", "/api/settings"],
     ["POST", "/api/senders"], ["POST", "/api/senders/0123abcd/token"], ["POST", "/api/senders/0123abcd/delete"], ["POST", "/api/senders/0123abcd"],
     ["POST", "/api/tunnel/start"], ["POST", "/api/tunnel/stop"], ["POST", "/api/tunnel/login"], ["POST", "/api/tunnel/domain"],
     ["POST", "/api/slack/connect"], ["POST", "/api/slack/repair"], ["POST", "/api/slack/teammates/connect"],
@@ -286,21 +293,58 @@ test("what's only for the Mac is refused to a paired phone, and changes nothing"
   ];
   for (const [method, path] of refused) {
     const r = await fetch(`${net}${path}`, { method, headers: { ...bearer(token), ...JSON_TYPE }, ...(method === "POST" && { body: JSON.stringify({ on: false, name: "x" }) }) });
-    expect([path, r.status, await r.json()]).toEqual([path, 403, { error: "That's only available on the Mac." }]);
+    expect([method, path, r.status]).toEqual([method, path, 403]);
+    if (method !== "HEAD") expect(await r.json()).toEqual({ error: "That's only available on the Mac." });
   }
   const after = (await atMac("/api/mobile")).body;
   expect(after.on).toBe(true);
   expect(after.devices.map((d: any) => d.id)).toEqual(before.devices.map((d: any) => d.id));
   expect(after.pairing).not.toBeNull(); // still open: the phone couldn't close it, nor see it
   expect((await atMac("/api/senders")).body).toEqual([]);
-  // Reading stays: the page shows these.
-  for (const path of ["/api/senders", "/api/tunnel", "/api/settings", "/api/slack", "/api/usage/summary", `/api/channels/${general}/messages`]) expect([path, (await call(path, bearer(token))).status]).toEqual([path, 200]);
+  // What the page on a phone reads stays.
+  for (const path of ["/api/state", "/api/projects", "/api/usage/summary", "/api/cli-auth", `/api/channels/${general}/messages`]) expect([path, (await call(path, bearer(token))).status]).toEqual([path, 200]);
   await atMac("/api/mobile/pair/cancel", {});
 });
 
-// Whoever adds a route decides here whether a phone may use it: a new one that changes something fails this test until
-// it's on one of the two lists.
-test("every route that changes something is either for phones too or for the Mac only", () => {
+/**
+ * What a phone may use of the page's API, to read or to change, each with the fields of its body. Whoever adds a route
+ * decides here: one that's neither on this list nor for the Mac only (macOnly, phones.ts) fails the test below, and one
+ * on it gets the odd bodies of the last test in this file. `·` is an id.
+ */
+const FOR_PHONES: Record<string, string[]> = {
+  "agents/·": ["name", "avatar", "role", "color", "chatModel", "chatEffort", "routing", "model", "effort", "instructions"],
+  "agents/·/memories/·": ["content", "delete"],
+  "agents/·/reset-session": [],
+  channels: ["name", "cwd"], // only in a folder it was offered
+  "channels/·/ask": ["messageId", "open"],
+  "channels/·/ask-split": ["messageId"],
+  "channels/·/ask-tidy": ["skip"],
+  "channels/·/continue": ["messageId"],
+  "channels/·/feedback": ["messageId", "text"],
+  "channels/·/files/·": [],
+  "channels/·/jobs/·/transcript": [],
+  "channels/·/messages": ["text", "replyTo", "files"],
+  "channels/·/permission": ["messageId", "decision"],
+  "channels/·/permission-mode": ["mode"],
+  "channels/·/react": ["messageId", "emoji"],
+  "channels/·/retry": ["messageId"],
+  "channels/·/status": ["status"],
+  "channels/·/stop": ["agentId"],
+  "channels/·/stop-job": ["jobId"],
+  "channels/·/task": ["task"],
+  "channels/·/tools": ["messageId", "decision"],
+  "channels/·/upload": [],
+  "cli-auth": [], // only whether Claude Code is signed in
+  "dms/·": [],
+  "folder-check": ["path"], // only about the folders it was offered
+  projects: [], // the folders it's offered for a new channel
+  "senders/·/logo": [],
+  state: [], // without the Mac's own business (stateFor, server.ts)
+  usage: [],
+  "usage/summary": [],
+};
+
+test("every route is either for phones too or for the Mac only, to read as much as to change", () => {
   const source = readFileSync(join(ROOT, "server.ts"), "utf8");
   const handler = source.slice(source.indexOf("const app = {"));
   const expand = (re: string): string[] => {
@@ -317,17 +361,48 @@ test("every route that changes something is either for phones too or for the Mac
     }
     return out;
   };
-  const paths = [...[...handler.matchAll(/p === "(\/api\/[^"]+)"(?: && p !== "[^"]+")?([^\n]{0,8})/g)].filter((m) => m[2].includes("post") && !m[2].includes("!post")).map((m) => m[1]), ...[...handler.matchAll(/p\.match\(\/(\^\\\/api[^\n]*?)\/\)/g)].flatMap((m) => expand(m[1]))];
-  expect(paths.length).toBeGreaterThan(50);
-  const forPhones = paths.filter((p) => !macOnly("POST", p)).sort();
+  const exact = [...handler.matchAll(/\bp === "(\/api\/[^"]+)"/g)].map((m) => m[1]);
+  const patterns = [...handler.matchAll(/p\.match\(\/(\^\\\/api[^\n]*?)\/\)/g)].map((m) => m[1]);
+  // Every mention of a path in the handler is one of these two, so no route is written in a way this test can't see.
+  // (The other two: everything under /api/, and the phone's own API, which phoneApi answers and tests of its own cover.)
+  expect(handler.match(/p\.match\(/g)).toHaveLength(patterns.length);
+  expect([...handler.matchAll(/p\.startsWith\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"/api/"', '"/api/mobile/"']);
+  const paths = [...exact, ...patterns.flatMap(expand)];
+  expect(paths.length).toBeGreaterThan(60);
   const word = (p: string) => p.replace(/^\/api\//, "").replace(/x1/g, "·");
-  expect([...new Set(forPhones.map(word))]).toEqual([
-    "agents/·", "agents/·/memories/·", "agents/·/reset-session", "channels",
-    ...["ask", "ask-split", "ask-tidy", "continue", "feedback"].map((w) => `channels/·/${w}`),
-    "channels/·/files/·", "channels/·/jobs/·/transcript",
-    ...["messages", "permission", "permission-mode", "react", "retry", "status", "stop", "stop-job", "task", "tools", "upload"].map((w) => `channels/·/${w}`),
-    "dms/·", "folder-check", "update/check", "usage",
-  ]);
+  expect([...new Set(paths.filter((p) => !macOnly(p)).map(word))].sort()).toEqual(Object.keys(FOR_PHONES).sort());
+  for (const p of ["/api/settings", "/api/setup", "/api/mobile", "/api/senders", "/api/tunnel", "/api/slack", "/api/update/check"]) expect(paths).toContain(p);
+});
+
+test("a phone isn't told keys' names, whose account it is, or whether a folder exists on the Mac", async () => {
+  const { token } = await newPhone();
+  const secret = { apnsKeyFile: "/Users/alexander/keys/AuthKey_SECRET.p8", apnsKeyId: "KEYID12345", apnsTeamId: "TEAMID6789", tunnelHostname: "mcp.private.example" };
+  expect((await atMac("/api/settings", secret)).status).toBe(200);
+  expect((await atMac("/api/cli-auth?fresh")).body.email).toBe(EMAIL);
+  const hidden = [...Object.values(secret), EMAIL, SLACK_CODE, join(tmp, "data")];
+  const general = (await atMac("/api/state")).body.channels[0];
+  const id = { agents: "emily", channels: general.id, dms: "emily", files: "0123456789ab", jobs: "j1", memories: "notes.md", senders: "0123abcd" } as Record<string, string>;
+  for (const route of Object.keys(FOR_PHONES)) {
+    const path = `/api/${route.replace(/([a-z]+)\/·/g, (_, what) => `${what}/${id[what]}`)}`;
+    const r = await call(path, bearer(token));
+    expect([path, r.status < 500]).toEqual([path, true]);
+    for (const h of hidden) expect([path, h, JSON.stringify(r.body).includes(h)]).toEqual([path, h, false]);
+  }
+  expect((await call("/api/cli-auth", bearer(token))).body).toEqual({ loggedIn: true });
+  const state = (await call("/api/state", bearer(token))).body;
+  for (const key of ["tunnel", "update", "teamAgents"]) expect([key, key in state]).toEqual([key, false]);
+
+  // Folders: the ones it's offered, and the same answer for every other one, there or not.
+  const make = (cwd: string) => call("/api/channels", bearer(token), { name: "from the phone", cwd });
+  const check = async (path: string) => (await call("/api/folder-check", bearer(token), { path })).body.exists;
+  expect([await check(general.cwd), await check(tmp), await check("/nowhere/at/all")]).toEqual([true, false, false]);
+  const [there, not] = [await make(tmp), await make("/nowhere/at/all")];
+  expect([there.status, not.status]).toEqual([403, 403]);
+  expect(there.body).toEqual(not.body);
+  expect((await atMac("/api/folder-check", { path: tmp })).body.exists).toBe(true); // at the Mac, as before
+  expect((await make(general.cwd)).status).toBe(200);
+  expect((await make("")).status).toBe(200); // the default folder
+  await atMac("/api/settings", { apnsKeyFile: null, apnsKeyId: null, apnsTeamId: null, tunnelHostname: null });
 });
 
 test("a phone sends, sees the answer live, and answers a permission card; it never sees the pairing code", async () => {
@@ -364,12 +439,10 @@ test("a phone isn't shown Slack's pairing code either, which would let someone e
   const feed = socket(wsUrl(), bearer(token));
   const page = socket(wsUrl(mac), { Origin: mac });
   expect((await feed.opened) && (await page.opened)).toBe(true);
-  for (const path of ["/api/state", "/api/slack"]) {
-    expect((await atMac(path)).body.slack.pairCode).toBe(SLACK_CODE);
-    const seen = (await call(path, bearer(token))).body;
-    expect(seen.slack.team).toBe("Acme");
-    expect(JSON.stringify(seen)).not.toContain(SLACK_CODE);
-  }
+  expect((await atMac("/api/state")).body.slack.pairCode).toBe(SLACK_CODE);
+  const seen = (await call("/api/state", bearer(token))).body;
+  expect(seen.slack.team).toBe("Acme");
+  expect(JSON.stringify(seen)).not.toContain(SLACK_CODE);
   // A new code goes out as an event.
   const code = (await atMac("/api/slack/repair", {})).body.slack.pairCode;
   expect(code).toBeTruthy();
@@ -396,6 +469,74 @@ test("a removed phone is out at once: its connection, its token and its cookie",
   other.ws.close();
   expect((await atMac(`/api/mobile/devices/${device.id}/delete`, {})).status).toBe(404);
 });
+
+/** A request whose body stops halfway, as over a raw connection: `finish` sends the rest. */
+async function half(base: string, path: string, headers: Record<string, string>, body: string) {
+  const { port, host } = new URL(base);
+  const c = { got: "", closed: false };
+  const s = connect(Number(port), "127.0.0.1");
+  s.on("data", (d) => (c.got += d));
+  s.on("error", () => {});
+  s.on("close", () => (c.closed = true));
+  const lines = Object.entries({ Host: host, ...JSON_TYPE, "Content-Length": String(body.length), ...headers }).map(([k, v]) => `${k}: ${v}\r\n`);
+  s.write(`POST ${path} HTTP/1.1\r\n${lines.join("")}\r\n${body.slice(0, 5)}`);
+  await sleep(200); // it's been let in, and waits for the rest
+  return { c, finish: () => s.write(body.slice(5)) };
+}
+
+test("a phone removed in the middle of a request can't finish it", async () => {
+  const general = (await atMac("/api/state")).body.channels[0].id;
+  const said = async () => (await atMac(`/api/channels/${general}/messages`)).body.map((m: any) => m.text) as string[];
+  const kept = () => (existsSync(join(tmp, "data", "attachments", general)) ? readdirSync(join(tmp, "data", "attachments", general)) : []);
+  const before = kept();
+  for (const later of [0, 900]) {
+    const { token, device } = await newPhone("Half a request");
+    const text = `sent ${later} ms after the phone was removed`;
+    const message = await half(net, `/api/channels/${general}/messages`, bearer(token), JSON.stringify({ text }));
+    const upload = await half(net, `/api/channels/${general}/upload`, { ...bearer(token), "content-type": "application/octet-stream", "x-file-name": "late.txt" }, "a file that comes late");
+    await atMac(`/api/mobile/devices/${device.id}/delete`, {});
+    await sleep(later);
+    // Right away it's asked again who it is; a moment later its connection is gone.
+    if (later) expect([message.c.closed, upload.c.closed]).toEqual([true, true]);
+    for (const h of [message, upload]) h.finish();
+    expect(await until(() => [message, upload].every((h) => h.c.closed || h.c.got.includes("401")))).toBe(true);
+    await sleep(100);
+    expect(await said()).not.toContain(text);
+    expect(kept()).toEqual(before);
+  }
+  // Nothing about the way it's sent is wrong: a phone that's still paired gets through.
+  const { token } = await newPhone("Whole request");
+  const ok = await half(net, `/api/channels/${general}/messages`, bearer(token), JSON.stringify({ text: "sent in two parts" }));
+  ok.finish();
+  expect(await until(() => ok.c.got.includes("200"))).toBe(true);
+  expect(await said()).toContain("sent in two parts");
+});
+
+test.skipIf(!posix)("strangers holding hundreds of connections don't keep the Mac's page or a phone from an answer", async () => {
+  const { token } = await newPhone("In the crowd");
+  const feed = socket(wsUrl(), bearer(token));
+  expect(await feed.opened).toBe(true);
+  const port = Number(new URL(net).port);
+  const crowd = Array.from({ length: 600 }, (_, i) => {
+    const s = connect(port, "127.0.0.1");
+    s.on("error", () => {});
+    // Silent ones, and ones that never finish pairing.
+    if (i % 2) s.on("connect", () => s.write("POST /mobile/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 3000\r\n\r\n{"));
+    return s;
+  });
+  for (let i = 0; i < 10; i++) {
+    const at = Date.now();
+    expect((await fetch(`${mac}/api/state`, { headers: { connection: "close" } })).status).toBe(200);
+    expect((await fetch(`${net}/api/mobile/summary`, { headers: { ...bearer(token), connection: "close" } })).status).toBe(200);
+    expect(Date.now() - at).toBeLessThan(2000);
+    await sleep(50);
+  }
+  expect(feed.ws.readyState).toBe(WebSocket.OPEN);
+  if (process.platform === "linux") expect(readdirSync(`/proc/${server!.pid}/fd`).length).toBeLessThan(150);
+  expect(crowd.filter((s) => !s.destroyed).length).toBeLessThan(50);
+  for (const s of crowd) s.destroy();
+  feed.ws.close();
+}, 30_000);
 
 test("the Mac's own port treats a phone's token as nothing, and the panel is for the page on it only", async () => {
   const { token } = await newPhone();
@@ -450,6 +591,9 @@ test.skipIf(!posix)("the tunnel: closed to phones until you let them in, then on
   const tidy = (h: object) => through(`/api/channels/${general}/ask-tidy`, { ...cookie(token), ...h }, {}).then((r) => r.status);
   expect(await tidy({ Origin: `https://${HOST}` })).toBe(200);
   expect(await tidy({ Origin: "https://evil.example" })).toBe(403);
+  // A request that fails says no more here than on the network.
+  const broken = await through(`/api/channels/${general}/messages`, bearer(token), { text: { toString: 1, valueOf: 1 } });
+  expect([broken.status, broken.body]).toEqual([500, { error: "Something went wrong in Harmonia. Its log says what." }]);
   const feed = socket(wsUrl(via), { ...edge, ...cookie(token), Origin: `https://${HOST}` });
   expect(await feed.opened).toBe(true);
   // The phones' own listener takes a proxy's requests too now, by the same rules.
@@ -489,3 +633,66 @@ test("turned off, every phone is cut off and nothing listens; turned on again, t
   expect((await call("/api/state", bearer(token))).status).toBe(200);
   expect(existsSync(join(tmp, "data", "devices.json"))).toBe(true);
 });
+
+// Last, because some of these are taken for real: a teammate ends up with an odd name.
+test("odd bodies, from anyone and for every route a phone has, never get a glimpse of the Mac's files", async () => {
+  const { token } = await newPhone("Fuzzer");
+  const code = await newCode();
+  const general = (await atMac("/api/state")).body.channels[0].id;
+  // String() and Number() throw on an object whose toString and valueOf aren't functions.
+  const trap = { toString: 1, valueOf: 1 };
+  const odd: unknown[] = [null, true, 0, -1, 1e308, "", "x", "\u0000", "../../etc/passwd", "%zz", "x".repeat(20_000), [], [[]], [trap], [null], {}, trap, { toString: null, length: 1e9 }];
+  const whole = ["null", "7", '"x"', "[]", "[null]", "not json", "", '{"__proto__":{"admin":true}}', JSON.stringify(trap), "[".repeat(5000)];
+  const plain = { error: "Something went wrong in Harmonia. Its log says what." };
+  let asked = 0;
+  async function ask(path: string, headers: Record<string, string>, body: string, base = net) {
+    const r = await fetch(`${base}${path}`, { method: "POST", headers: { ...JSON_TYPE, ...headers }, body });
+    const text = await r.text();
+    asked++;
+    // A refusal or a failure holds neither a path nor a line of source: no stack, no file of the server's, no folder here.
+    if (r.status >= 400) expect([path, body.slice(0, 80), /\.[tj]s\b|node_modules|\bat \w+ \(|<html|bunfs/i.test(text) || text.includes(ROOT) || text.includes(tmp)]).toEqual([path, body.slice(0, 80), false]);
+    return { status: r.status, body: text };
+  }
+
+  // Without a token: an odd code isn't a try, and nobody gets in.
+  const right = { code: "AAAAAAAA", name: "x", platform: "ios", model: "x" };
+  for (const v of odd) if (typeof v !== "string") expect((await ask("/mobile/pair", {}, JSON.stringify({ ...right, code: v }))).status).toBe(403);
+  for (const body of whole) expect((await ask("/mobile/pair", {}, body)).status).toBe(403);
+  for (const headers of [{}, bearer("x"), cookie("x")]) for (const body of whole) expect((await ask("/api/mobile/push", headers, body)).status).toBe(401);
+  // Whatever its name and model are, the phone with the code pairs.
+  expect((await atMac("/api/mobile")).body.pairing.code).toBe(code);
+  for (const field of ["name", "platform", "model"])
+    for (const v of odd.filter((v) => JSON.stringify(v).length < 4000)) {
+      const r = await ask("/mobile/pair", {}, JSON.stringify({ ...right, code: await newCode(), [field]: v }));
+      expect([field, v, r.status]).toEqual([field, v, 200]);
+      const { device } = JSON.parse(r.body);
+      expect(device.name).toBeString();
+      await atMac(`/api/mobile/devices/${device.id}/delete`, {});
+    }
+
+  // The phone's own API answers everything odd with a sentence, never with a failure.
+  const own: Record<string, object> = { push: { token: "ab".repeat(32), env: "sandbox", topic: "a.b" }, seen: { channelId: general, ts: 1 }, prefs: { notify: "all", muted: [] } };
+  for (const [route, good] of Object.entries(own)) {
+    expect((await ask(`/api/mobile/${route}`, bearer(token), JSON.stringify(good))).status).toBe(200);
+    for (const field of Object.keys(good)) for (const v of odd) expect((await ask(`/api/mobile/${route}`, bearer(token), JSON.stringify({ ...good, [field]: v }))).status).toBeLessThan(500);
+    for (const body of whole) expect((await ask(`/api/mobile/${route}`, bearer(token), body)).status).toBeLessThan(500);
+  }
+
+  // The page's routes may fail on a body the page would never send, and say no more than that.
+  const id = { agents: "dali", channels: general, dms: "dali", files: "0123456789ab", jobs: "j1", memories: "notes.md", senders: "0123abcd" } as Record<string, string>;
+  for (const [route, fields] of Object.entries(FOR_PHONES)) {
+    const path = `/api/${route.replace(/([a-z]+)\/·/g, (_, what) => `${what}/${id[what]}`)}`;
+    const bodies = [...whole, ...fields.flatMap((field) => odd.map((v) => JSON.stringify({ [field]: v })))];
+    for (const body of bodies)
+      for (const [base, headers] of [[net, bearer(token)], [mac, { Origin: mac }]] as [string, Record<string, string>][]) {
+        const r = await ask(path, headers, body, base);
+        if (r.status >= 500) expect([path, JSON.parse(r.body)]).toEqual([path, plain]);
+      }
+  }
+  for (const path of ["/api/agents/dali/memories/%zz", "/api/channels/%zz/messages", "/api/usage/summary?days=%zz"]) {
+    const r = await call(path, bearer(token));
+    if (r.status >= 500) expect([path, r.body]).toEqual([path, plain]);
+  }
+  expect(asked).toBeGreaterThan(1500);
+  expect((await call("/api/state", bearer(token))).status).toBe(200); // and it's still there
+}, 60_000);

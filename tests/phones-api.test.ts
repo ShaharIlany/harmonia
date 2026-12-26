@@ -5,10 +5,12 @@
 // change to an answer that's meant to be: UPDATE_FIXTURES=1 bun test tests/phones-api.test.ts, and tell the app.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApnsResult } from "../apns";
 import { ChatClock, PhonePushes, badge, phoneApi, unread } from "../phone-api";
+import { Door, LIMITS } from "../phone-door";
 import { Phones, localName, networkAddresses, onLocalNetwork, type Device, type PhonesDeps } from "../phones";
 import { channels, messages, type Channel, type Job, type Message } from "../store";
 import type { SessionView } from "../team";
@@ -110,7 +112,7 @@ beforeAll(() => {
 });
 // What goes wrong on purpose here is logged, and would read like a failure in the test's own output.
 const logged = spyOn(console, "error").mockImplementation(() => {});
-beforeEach(() => {
+beforeEach(async () => {
   logged.mockClear();
   channels.clear();
   messages.clear();
@@ -119,7 +121,7 @@ beforeEach(() => {
   clock = new ChatClock(() => time);
   settings = { on: true, port, tunnel: false };
   phones = newPhones();
-  expect(phones.sync()).toBeUndefined();
+  expect(await phones.sync()).toBeUndefined();
 });
 afterEach(() => {
   for (const p of made) p.stop();
@@ -256,16 +258,61 @@ test("reading a channel, writing in it or muting it takes it off the badge", asy
 
 const APNS = { token: "ab".repeat(32), env: "sandbox", topic: "local.harmonia.ios" } as const;
 
-test("a push token is kept once, whatever phone it came from, and only if it is one", async () => {
-  const a = await pair();
-  const b = await pair("The same phone, paired again");
-  expect((await post(a.headers, "push", APNS)).body).toEqual({ ok: true, apns: false });
-  expect(phones.view().devices[0].push).toBe(true);
-  await post(b.headers, "push", APNS);
-  expect(phones.view().devices.map((d) => d.push)).toEqual([false, true]);
+test("a push token is kept only if it is one, and given back with null", async () => {
+  const b = await pair();
+  expect((await post(b.headers, "push", APNS)).body).toEqual({ ok: true, apns: false });
+  expect(phones.view().devices.map((d) => d.push)).toEqual([true]);
   for (const bad of [{ ...APNS, token: "../../evil" }, { ...APNS, token: "" }, { ...APNS, env: "prod" }, { ...APNS, topic: "a b\r\nx: y" }, {}]) expect((await post(b.headers, "push", bad)).status).toBe(400);
   await post(b.headers, "push", { token: null, env: "sandbox", topic: "x" });
-  expect(phones.view().devices.map((d) => d.push)).toEqual([false, false]);
+  expect(phones.view().devices.map((d) => d.push)).toEqual([false]);
+});
+
+test("the same phone paired again gets each push once, by its new entry's choices", async () => {
+  const old = await pair();
+  await post(old.headers, "push", APNS);
+  await post(old.headers, "prefs", { notify: "all", muted: [] });
+  time += 60 * MIN;
+  const again = await pair("The same phone, paired again");
+  await post(again.headers, "push", APNS);
+  expect(phones.view().devices.map((d) => d.push)).toEqual([false, true]);
+  channel("launch", "launch");
+  const { sent, p } = pushes();
+  const count = () => (p.onEvent(event("launch", { text: "hello" })), sent.splice(0).length);
+  expect(count()).toBe(1);
+  await post(again.headers, "prefs", { notify: "off", muted: [] });
+  expect(count()).toBe(0); // and not by what the old entry still says
+});
+
+test("a phone that claims another's push token can't keep its notifications from it", async () => {
+  const mine = await pair("Mine");
+  const other = await pair("Other");
+  await post(mine.headers, "push", APNS);
+  channel("launch", "launch");
+  const { sent, p } = pushes();
+  const count = () => (p.onEvent(event("launch", { text: "hello" })), sent.splice(0).length);
+  time += 5 * MIN;
+  await fetch(`${base()}/api/mobile/summary`, { headers: mine.headers }); // in use since the other was paired
+  await post(other.headers, "push", APNS);
+  expect(phones.find(mine.d.id)!.push).toEqual(APNS);
+  expect(count()).toBe(1); // once, not twice
+  // It turns its own off, says it's in front, gives the token back: mine still arrive.
+  await post(other.headers, "prefs", { notify: "off", muted: [] });
+  expect(count()).toBe(1);
+  await post(other.headers, "prefs", { notify: "all", muted: [] });
+  const ws = await openPage(other.headers);
+  ws.send(JSON.stringify({ type: "active", on: true }));
+  expect(await until(() => phones.inFront(other.d.id))).toBe(true);
+  expect(count()).toBe(1);
+  ws.close();
+  await post(other.headers, "push", { token: null });
+  expect(count()).toBe(1);
+  // The right token with the wrong environment, so that Apple calls it bad: only that entry goes.
+  await post(other.headers, "push", { ...APNS, env: "production" });
+  const apple = new PhonePushes({ phones, apns: () => true, send: async (to) => (to.env === "production" ? { ok: false, status: 400, reason: "BadDeviceToken", gone: true } : { ok: true }) });
+  apple.onEvent(event("launch", { text: "hello" }));
+  await sleep(10);
+  expect(phones.find(other.d.id)!.push).toBeUndefined();
+  expect(phones.find(mine.d.id)!.push).toEqual(APNS);
 });
 
 /** Pushes with a sender that only writes down what it was given. */
@@ -438,11 +485,11 @@ test("a code is good for five minutes", async () => {
   expect(phones.list()).toHaveLength(0);
 });
 
-test("the link holds every address, with the names and spaces a phone's URL parser reads right", () => {
+test("the link holds every address, with the names and spaces a phone's URL parser reads right", async () => {
   phones.stop();
   settings.tunnel = true;
   phones = newPhones({ name: () => "Alex & Co’s Mac + 1", tunnelUrl: () => "https://quiet-fox.trycloudflare.com" });
-  phones.sync();
+  await phones.sync();
   phones.startPairing();
   const { link, code } = phones.view().pairing!;
   expect(link).not.toContain("+");
@@ -462,26 +509,36 @@ test("devices.json: a damaged entry is skipped and a damaged file lets nobody in
   writeFileSync(file, JSON.stringify([{ id: "aaaaaaaa", name: "Cut off", tokenHash: good.tokenHash.slice(0, 20) }, null, 7, { id: "bbbbbbbb", name: "No hash" }, good]));
   phones.stop();
   phones = newPhones({ file });
-  phones.sync();
+  await phones.sync();
   expect(phones.list()).toHaveLength(3);
   expect((await fetch(`${base()}/api/mobile/summary`, { headers })).status).toBe(200);
   for (const text of ["{ half a fi", "{}", '"x"']) {
     writeFileSync(file, text);
     phones.stop();
     phones = newPhones({ file });
-    phones.sync();
+    await phones.sync();
     expect((await fetch(`${base()}/api/mobile/summary`, { headers })).status).toBe(401);
   }
 });
 
-test("a port that's taken is an error to show, not a crash", () => {
+test("a port that's taken is an error to show, not a crash", async () => {
   const second = newPhones();
-  expect(second.sync()).toContain(`Port ${port} is in use`);
+  expect(await second.sync()).toContain(`Port ${port} is in use`);
   expect(second.view()).toMatchObject({ on: true, addresses: [], error: expect.stringContaining("mobilePort") });
   expect(second.startPairing()).toContain("in use");
   phones.stop();
-  expect(second.sync()).toBeUndefined();
+  expect(await second.sync()).toBeUndefined();
   expect(second.view().error).toBeUndefined();
+});
+
+test("on and off clicked quickly end as the last click said, with one door at most", async () => {
+  const all = [false, true, false, true, true].map((on) => ((settings.on = on), phones.sync()));
+  await Promise.all(all);
+  expect(phones.view().addresses).toHaveLength(1);
+  expect((await fetch(`${base()}/mobile/hello`)).status).toBe(200);
+  settings.on = false;
+  await phones.sync();
+  expect(await fetch(`${base()}/mobile/hello`).then(() => "open", () => "closed")).toBe("closed");
 });
 
 test("only addresses on the Mac's own networks count as near", () => {
@@ -490,13 +547,155 @@ test("only addresses on the Mac's own networks count as near", () => {
   for (const ip of ["8.8.8.8", "172.32.0.1", "100.128.0.1", "203.0.113.200", "::ffff:8.8.8.8", "2001:db8::1", "", undefined]) expect([ip, onLocalNetwork(ip, nics)]).toEqual([ip, false]);
 });
 
-test("a request from the internet is refused before anything else, also with a phone's token", async () => {
+// ---------- The door (phone-door.ts) ----------
+
+/** A raw connection: what came back on it, and when it ended. */
+function dial(to: number, first = "") {
+  const c = { got: "", closed: false, s: connect(to, "127.0.0.1") };
+  c.s.on("connect", () => first && c.s.write(first));
+  c.s.on("data", (d) => (c.got += d));
+  c.s.on("error", () => {});
+  c.s.on("close", () => (c.closed = true));
+  return c;
+}
+const HELLO = "GET /mobile/hello HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+test("nobody from outside the Mac's networks gets past the door, or a word out of it", async () => {
+  let asked = 0;
+  const http = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (asked++, new Response("hello")) });
+  const seen: string[] = [];
+  const door = new Door(http.port!, (ip) => (seen.push(ip), false));
+  const c = dial(await door.open(0, "0.0.0.0"), HELLO);
+  expect(await until(() => c.closed)).toBe(true);
+  expect([c.got, asked, seen]).toEqual(["", 0, ["127.0.0.1"]]);
+  door.close();
+  http.stop(true);
+  // And the phones' door asks onLocalNetwork, which has its own test below.
+  expect(readFileSync(join(import.meta.dir, "..", "phones.ts"), "utf8")).toContain("new Door(this.http.port!, onLocalNetwork,");
+});
+
+test("the server behind the door answers only what came through it", async () => {
+  const behind = (phones as any).http.port as number;
+  const r = await fetch(`http://127.0.0.1:${behind}/mobile/hello`);
+  expect([r.status, await r.json()]).toEqual([403, { error: "Phones come in on another port." }]);
+});
+
+test("a stranger gets one answer, a few seconds and a few KB; a phone keeps its connection", async () => {
+  phones.stop();
+  phones = newPhones({ limits: { ...LIMITS, strangerMs: 400 } });
+  await phones.sync();
   const { headers } = await pair();
-  const from = async (address: string, path: string) => {
-    const r: Response = await (phones as any).fromNetwork(new Request(`${base()}${path}`, { headers: { ...headers, host: `127.0.0.1:${port}` } }), { requestIP: () => ({ address }), timeout: () => {} });
-    return r.status;
+  // One answer, then the connection ends.
+  const polite = dial(port, HELLO);
+  expect(await until(() => polite.closed, 300)).toBe(true);
+  expect(polite.got).toStartWith("HTTP/1.1 200");
+  // Says nothing, or never finishes: over when its time is up, however busy it looks.
+  const slow = [dial(port), dial(port, HELLO.slice(0, -2)), dial(port, "POST /mobile/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 3000\r\n\r\n{")];
+  const drip = setInterval(() => slow.forEach((c) => c.s.write("a")), 50);
+  await sleep(200);
+  expect(slow.map((c) => c.closed)).toEqual([false, false, false]);
+  expect(await until(() => slow.every((c) => c.closed), 600)).toBe(true);
+  clearInterval(drip);
+  // Sends without end: past 32 KB it isn't even read any more.
+  const flood = dial(port, `POST /mobile/other HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50000000\r\n\r\n${"x".repeat(100_000)}`);
+  expect(await until(() => flood.closed, 1000)).toBe(true);
+  // A phone's connection answers again and again, long after a stranger's would be gone, and may send a lot.
+  const own = dial(port);
+  const ask = `GET /api/mobile/summary HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${headers.authorization}\r\n\r\n`;
+  own.s.write(ask);
+  await sleep(700);
+  own.s.write(ask);
+  expect(await until(() => own.got.split("HTTP/1.1 200").length === 3)).toBe(true);
+  expect(own.closed).toBe(false);
+  own.s.destroy();
+  const big = await fetch(`${base()}/api/mobile/seen`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ channelId: "x".repeat(5_000_000), ts: 1 }) });
+  expect(big.status).toBe(404); // read whole, and there's no such channel
+});
+
+test("what a stranger sends waits outside after the first KB, and comes in once it's known to be a phone", async () => {
+  let read = 0;
+  let from = 0;
+  const http = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (req, s) => {
+      from = s.requestIP(req)!.port;
+      for await (const chunk of req.body as unknown as AsyncIterable<Uint8Array>) read += chunk.length;
+      return new Response("got it");
+    },
+  });
+  const door = new Door(http.port!, () => true);
+  const size = 20_000_000;
+  const c = dial(await door.open(0, "0.0.0.0"), `POST / HTTP/1.1\r\nHost: x\r\nContent-Length: ${size}\r\n\r\n${"x".repeat(size)}`);
+  expect(await until(() => from > 0)).toBe(true);
+  await sleep(300);
+  expect(read).toBeLessThan(2_000_000); // a chunk or so more than the limit, and then nothing
+  const stopped = read;
+  await sleep(100);
+  expect(read).toBe(stopped);
+  expect(door.vouch(from, "p1")).toBe(true);
+  expect(await until(() => c.got.endsWith("got it"))).toBe(true);
+  expect(read).toBe(size);
+  c.s.destroy();
+  door.close();
+  http.stop(true);
+});
+
+test("a connection the server is done with ends, also when the phone never closes its side", async () => {
+  const http = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, s) => (door.vouch(s.requestIP(req)!.port, "p1"), new Response("bye", { headers: { connection: "close" } })) });
+  const door: Door = new Door(http.port!, () => true, { ...LIMITS, strangerMs: 300 });
+  const s = connect({ port: await door.open(0, "0.0.0.0"), host: "127.0.0.1", allowHalfOpen: true });
+  let got = "";
+  s.on("data", (d) => (got += d));
+  s.on("error", () => {});
+  s.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+  expect(await until(() => got.endsWith("bye"))).toBe(true);
+  expect(door.count()).toEqual({ strangers: 0, phones: 1 });
+  expect(await until(() => door.count().phones === 0, 1500)).toBe(true);
+  s.destroy();
+  door.close();
+  http.stop(true);
+});
+
+test("strangers take each other's places, one address only its own; a phone has a limit too", async () => {
+  const http = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (req, s) => new Response(String(door.vouch(s.requestIP(req)!.port, req.headers.get("x-phone") ?? ""))) });
+  const door: Door = new Door(http.port!, () => true, { ...LIMITS, perAddress: 3, strangers: 5, perPhone: 2, phones: 3 });
+  const at = await door.open(0, "0.0.0.0");
+  const from = (localAddress: string) => {
+    const c = { closed: false, s: connect({ port: at, host: "127.0.0.1", localAddress }) };
+    c.s.on("error", () => {});
+    c.s.on("close", () => (c.closed = true));
+    return c;
   };
-  for (const path of ["/mobile/hello", "/api/mobile/summary"]) expect([await from("8.8.8.8", path), await from("192.168.1.77", path)]).toEqual([403, 200]);
+  const a: ReturnType<typeof from>[] = [];
+  for (let i = 0; i < 4; i++) a.push(from("127.0.0.1")), await sleep(20);
+  expect(await until(() => a[0].closed)).toBe(true);
+  expect(a.map((c) => c.closed)).toEqual([true, false, false, false]);
+  expect(door.count()).toEqual({ strangers: 3, phones: 0 });
+  // Other addresses of this computer's own, which only Linux gives out without being asked to.
+  if (process.platform === "linux") {
+    const b: ReturnType<typeof from>[] = [];
+    for (const ip of ["127.0.0.2", "127.0.0.3", "127.0.0.4"]) b.push(from(ip)), await sleep(20);
+    expect(await until(() => a[1].closed)).toBe(true); // the oldest of all makes room
+    expect([...a.slice(2), ...b].map((c) => c.closed)).toEqual([false, false, false, false, false]);
+    expect(door.count()).toEqual({ strangers: 5, phones: 0 });
+  }
+  const phone = (id: string) => dial(at, `GET / HTTP/1.1\r\nHost: x\r\nX-Phone: ${id}\r\n\r\n`);
+  const calls: ReturnType<typeof dial>[] = [];
+  for (const id of ["p1", "p1", "p1", "p2", "p2"]) {
+    const c = phone(id);
+    await until(() => c.got.endsWith("true") || c.got.endsWith("false"));
+    calls.push(c);
+  }
+  // Two for one phone, three for all; and with strangers all around, phones came in every time.
+  expect(calls.map((c) => c.got.endsWith("true"))).toEqual([true, true, false, true, false]);
+  door.dismiss("p1");
+  expect(await until(() => calls[0].closed && calls[1].closed)).toBe(true);
+  expect(calls[3].closed).toBe(false);
+  door.close();
+  expect(await until(() => calls[3].closed)).toBe(true);
+  expect(door.count()).toEqual({ strangers: 0, phones: 0 });
+  http.stop(true);
 });
 
 test("a Host only a public name server can give out isn't the Mac's", () => {
@@ -526,7 +725,7 @@ test.skipIf(process.platform === "win32")("the Mac says it's there on the local 
   const program = join(tmp, "dns-sd");
   writeFileSync(program, `#!/bin/sh\nfor a in "$@"; do echo "$a" >> "${said}"; done\necho $$ > "${said}.pid"\nwhile :; do sleep 1; done\n`, { mode: 0o755 });
   phones = newPhones({ dnsSd: program });
-  phones.sync();
+  await phones.sync();
   expect(await until(() => existsSync(`${said}.pid`))).toBe(true);
   expect(readFileSync(said, "utf8").trim().split("\n")).toEqual(["-R", "Alex’s MacBook", "_harmonia._tcp", ".", String(port)]);
   const pid = Number(readFileSync(`${said}.pid`, "utf8"));
@@ -539,6 +738,6 @@ test.skipIf(process.platform === "win32")("the Mac says it's there on the local 
   };
   expect(alive()).toBe(true);
   settings.on = false;
-  phones.sync();
+  await phones.sync();
   expect(await until(() => !alive())).toBe(true);
 });

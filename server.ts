@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import indexHtml from "./public/index.html" with { type: "file" };
 import appJs from "./public/app.js" with { type: "file" };
 import agentPageJs from "./public/agent-page.js" with { type: "file" };
@@ -37,8 +37,9 @@ import { liveSettings, readSettings, saveSettings, setupChecks } from "./setup";
 import { handleMcp } from "./mcp";
 import { createSender, deleteSender, listSenders, regenerateToken, senderLogo, updateSender, type SenderView } from "./senders";
 import { Tunnel, type TunnelState } from "./tunnel";
-import { DEFAULT_PORT, LOCAL, Phones, isProxied, type Caller, type PhonesView, type Socket } from "./phones";
+import { DEFAULT_PORT, LOCAL, NOT_PAIRED, Phones, isProxied, type Caller, type PhonesView, type Socket } from "./phones";
 import { ChatClock, PhonePushes, phoneApi } from "./phone-api";
+import { plainError } from "./plain-error";
 import { apnsConfig, closePushes, sendPush } from "./apns";
 import { INLINE_IMAGE, MAX_FILE, attachmentPath, dropUnsent, fileSize, findAttachment, saveAttachment, stage, takeStaged } from "./attachments";
 
@@ -80,15 +81,19 @@ const broadcastHere = (e: { type: "phones"; phones: PhonesView }) => {
   const data = JSON.stringify(e);
   for (const s of sockets) if (!s.data?.device) s.send(data);
 };
-/** Codes and links in what the page shows that would let someone else in. A phone is never told them. */
-const noKeys = (key: string, value: unknown) => (key === "pairCode" || key === "loginUrl" ? undefined : value);
+/** Slack as a phone's page shows it: without the code that would let someone else in there. */
+const slackForPhone = <T extends { pairCode?: string }>(s: T): T => ({ ...s, pairCode: undefined });
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
 let toPhones: ((e: Event) => void) | undefined; // and so do the pushes to phones
 const chatClock = new ChatClock();
 const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "senders"; senders: SenderView[] } | { type: "tunnel"; tunnel: TunnelState } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
   const data = JSON.stringify(e);
-  const forPhones = e.type === "slack" || e.type === "tunnel" ? JSON.stringify(e, noKeys) : data;
-  for (const s of sockets) s.send(s.data?.device ? forPhones : data);
+  // The tunnel and updates are the Mac's own business (macOnly, phones.ts).
+  const forPhones = e.type === "tunnel" || e.type === "appUpdate" ? undefined : e.type === "slack" ? JSON.stringify({ ...e, slack: slackForPhone(e.slack) }) : data;
+  for (const s of sockets) {
+    const d = s.data?.device ? forPhones : data;
+    if (d !== undefined) s.send(d);
+  }
   if ("channelId" in e || e.type === "channel") toSlack?.(e as Event); // "channel": its status and task, in Slack's topic
   if (e.type === "sessions") chatClock.update(e.sessions);
   toPhones?.(e as Event);
@@ -260,6 +265,16 @@ const state = () => ({
   activity: Object.fromEntries(allChannels().map((c) => [c.id, team.activityFor(c.id)])),
 });
 
+/** The same for a paired phone: with who it is, and without the Mac's own business (macOnly, phones.ts). */
+const stateFor = (d: { id: string; name: string }) => {
+  const { teamAgents, tunnel, update, slack, ...rest } = state();
+  return { ...rest, slack: slackForPhone(slack), device: { id: d.id, name: d.name } };
+};
+
+/** The folders a phone may give a new channel: the ones its New channel box offers. Whether any other folder exists on
+ * the Mac isn't something a phone gets to ask. */
+const offered = (path: string) => new Set([DEFAULT_CWD, ...allChannels().map((c) => c.cwd), ...claudeProjects().map((p) => p.path)].map((f) => resolve(f))).has(resolve(path));
+
 function agentDetails(id: string) {
   const t = teammate(id)!;
   const jobs = allChannels()
@@ -308,7 +323,8 @@ async function openJobSession(ch: Channel, jobId: string): Promise<string | unde
 let authCache: { at: number; value: unknown } | undefined;
 async function cliAuth(fresh = false) {
   if (!fresh && authCache && Date.now() - authCache.at < 20_000) return authCache.value;
-  const { out } = await run([CLAUDE, "auth", "status", "--json"]);
+  // No `claude` to run at all (not installed, or not on the PATH) is "signed out" with the reason, not a failed request.
+  const { out } = await run([CLAUDE, "auth", "status", "--json"]).catch((e) => ({ out: `The claude CLI didn't start: ${(e as Error).message}` }));
   let value: any;
   try {
     const s = JSON.parse(out);
@@ -387,6 +403,10 @@ const app = {
       } catch {}
       try {
         const file = await saveAttachment(ch.id, name, req.headers.get("x-file-type") ?? undefined, req.body);
+        if (phone && !phone.still()) {
+          rmSync(dirname(attachmentPath(ch.id, file)), { recursive: true, force: true });
+          return json(NOT_PAIRED, 401);
+        }
         stage(ch.id, file);
         noteActivity();
         return json(file);
@@ -401,13 +421,13 @@ const app = {
         if (!fromPage() || !req.headers.get("content-type")?.includes("application/json"))
           return json({ error: "forbidden" }, 403);
       }
-      const body: any = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+      const sent: unknown = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+      const body: any = sent && typeof sent === "object" ? sent : {};
       const post = req.method === "POST";
+      // From here on nothing is waited for before it's done, so a phone you removed can't act any more.
+      if (phone && !phone.still()) return json(NOT_PAIRED, 401);
 
-      /** An answer that may hold a code or a link a phone mustn't see. */
-      const jsonNoKeys = (data: unknown) => (phone ? new Response(JSON.stringify(data, noKeys), { headers: { "content-type": "application/json;charset=utf-8" } }) : json(data));
-
-      if (p === "/api/state") return jsonNoKeys(phone ? { ...state(), device: { id: phone.device.id, name: phone.device.name } } : state());
+      if (p === "/api/state") return json(phone ? stateFor(phone.device) : state());
 
       if (p === "/api/update/check" && post) {
         await checkForUpdates();
@@ -434,6 +454,8 @@ const app = {
         return json(usageSummary(from.getTime() - (days - 1) * 86_400_000));
       }
 
+      // A phone's page says when Claude Code is signed out, and nothing more: not whose account it is.
+      if (p === "/api/cli-auth" && !post && phone) return json({ loggedIn: !!((await cliAuth()) as { loggedIn?: boolean }).loggedIn });
       if (p === "/api/cli-auth" && !post) return json(await cliAuth(url.searchParams.has("fresh")));
       if (p === "/api/cli-auth/login" && post) {
         const r = await startCliLogin();
@@ -448,7 +470,7 @@ const app = {
       if (p === "/api/settings" && !post) return json({ ...readSettings(), defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
       if (p === "/api/settings" && post) {
         const r = saveSettings(body);
-        if (!("error" in r) && ["mobileOn", "mobilePort", "mobileTunnel"].some((k) => k in body)) phones.sync();
+        if (!("error" in r) && ["mobileOn", "mobilePort", "mobileTunnel"].some((k) => k in body)) await phones.sync();
         return "error" in r ? json(r, 400) : json({ ...r, defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
       }
       if (p === "/api/restart" && post) {
@@ -479,7 +501,7 @@ const app = {
       }
 
       // ----- The tunnel (tunnel.ts) for /mcp. Like all of /api, never reachable through the tunnel itself (PROXIED). -----
-      if (p === "/api/tunnel" && !post) return jsonNoKeys(tunnel.status());
+      if (p === "/api/tunnel" && !post) return json(tunnel.status());
       if (p === "/api/tunnel/start" && post) {
         const err = tunnel.start();
         if (!err) saveSettings({ tunnelOn: true });
@@ -512,7 +534,7 @@ const app = {
         else if (mo[1] === "pair/cancel") phones.cancelPairing();
         else {
           const r = saveSettings({ [mo[1] === "on" ? "mobileOn" : "mobileTunnel"]: body.on === true ? true : null });
-          err = "error" in r ? r.error : phones.sync();
+          err = "error" in r ? r.error : await phones.sync();
         }
         return err ? json({ error: err, ...phones.view() }, 400) : json(phones.view());
       }
@@ -527,7 +549,7 @@ const app = {
 
       // ----- Slack -----
       const slackState = () => ({ slack: slack.status(), links: slack.linkViews() });
-      if (p === "/api/slack" && !post) return jsonNoKeys(slackState());
+      if (p === "/api/slack" && !post) return json(slackState());
       const sa = p.match(/^\/api\/slack\/(connect|enabled|remove|repair|unlink|check)$/);
       if (sa && post) {
         let err: string | undefined;
@@ -567,12 +589,14 @@ const app = {
       // The New channel box checks its folder as you type.
       if (p === "/api/folder-check" && post) {
         const path = String(body.path ?? "").trim();
+        if (phone && !offered(path)) return json({ exists: false });
         return json({ exists: !!path && existsSync(path) && statSync(path).isDirectory() });
       }
       if (p === "/api/channels" && post) {
         const name = String(body.name ?? "").trim();
         const cwd = String(body.cwd ?? "").trim() || DEFAULT_CWD;
         if (!name) return json({ error: "Give the channel a name." }, 400);
+        if (phone && !offered(cwd)) return json({ error: "From a phone, a channel can work in Harmonia's default folder, one of your Claude projects, or a folder another channel works in. For another folder, make it on the Mac." }, 403);
         if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return json({ error: `No such folder: ${cwd}` }, 400);
         return json(newChannel(name, cwd));
       }
@@ -794,7 +818,7 @@ const app = {
   },
 };
 
-Bun.serve<Socket>({ port: PORT, hostname: "127.0.0.1", idleTimeout: 0, websocket: app.websocket, fetch: (req, server) => app.fetch(req, server, LOCAL) });
-phones.sync();
+Bun.serve<Socket>({ port: PORT, hostname: "127.0.0.1", idleTimeout: 0, development: false, error: plainError, websocket: app.websocket, fetch: (req, server) => app.fetch(req, server, LOCAL) });
+void phones.sync();
 
 console.log(`Harmonia on http://localhost:${PORT}${setting("STUB") ? " (stub teammates)" : ""}`);

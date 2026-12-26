@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Server, Subprocess, WebSocketHandler } from "bun";
 import type { Entered, Socket } from "./phones";
+import { plainError } from "./plain-error";
 
 export type TunnelState = {
   state: "off" | "starting" | "on" | "failed";
@@ -159,6 +160,8 @@ export class Tunnel {
     const listener = Bun.serve<Socket>({
       port: 0,
       hostname: "127.0.0.1",
+      development: false,
+      error: plainError,
       websocket: phones?.websocket ?? { message: () => {} },
       fetch: async (req, server) => {
         if (new URL(req.url).pathname === "/mcp") return mcp(req);

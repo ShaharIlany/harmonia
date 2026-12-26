@@ -1,6 +1,7 @@
 // Phones: the iOS app, paired with this Harmonia. The page and its API trust whoever calls them from this computer
 // (server.ts), and the teammates behind them edit files and run commands, so nothing here is on until you turn phone
-// access on. Then a second listener answers on the local network, and it only lets a paired phone through: each has a
+// access on. Then a second listener answers on the local network (behind phone-door.ts, which keeps strangers from using
+// up what the Mac's own page needs), and it only lets a paired phone through: each has a
 // token of its own, made when you pair it and kept here as a SHA-256 (devices.json), the way senders.ts keeps its tokens.
 //
 // Who is calling is decided by which listener a request came in on and by its token. It is never decided by anything a
@@ -13,6 +14,8 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import type { Server, ServerWebSocket, Subprocess, WebSocketHandler } from "bun";
 import { DATA } from "./paths";
+import { Door, type DoorLimits } from "./phone-door";
+import { plainError } from "./plain-error";
 import { isMac } from "./platform";
 import { qrSvg } from "./qr";
 import { TIED } from "./tunnel";
@@ -51,8 +54,10 @@ export type PhonesView = {
  * Who a request comes from. `local`: the page on this computer (or a program here), which server.ts checks by Host and
  * Origin. `device`: a paired phone, proven by its token. `trusted` says whether the request may change something: the
  * browser adds the cookie by itself, so a request with only the cookie has to come from the page's own address.
+ * `still`: whether the phone may still come in, asked again once a request's body is read: that can take minutes, and
+ * you may have removed the phone meanwhile.
  */
-export type Caller = { kind: "local" } | { kind: "device"; device: Device; cookie: boolean; trusted: boolean };
+export type Caller = { kind: "local" } | { kind: "device"; device: Device; cookie: boolean; trusted: boolean; still: () => boolean };
 export const LOCAL: Caller = { kind: "local" };
 
 /** What each WebSocket knows about itself. `active`: a phone's page last said it's in front (`{ type: "active", on }`). */
@@ -72,7 +77,7 @@ const CODE_TRIES = 5;
 /** A pairing request is a few short words. Nobody has proven anything yet when it's read, so it's read up to here. */
 const PAIR_BODY = 4096;
 const COOKIE = "harmonia_device=";
-const NOT_PAIRED = { error: "This phone isn't paired with this Mac." };
+export const NOT_PAIRED = { error: "This phone isn't paired with this Mac." };
 
 const json = (data: unknown, status = 200, headers?: Record<string, string>) => Response.json(data, { status, headers });
 const sha256 = (text: string) => createHash("sha256").update(text).digest();
@@ -82,18 +87,18 @@ const words = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[
 // ---------- What a phone may not do ----------
 
 /**
- * Things that only make sense at the Mac: whatever lets another phone or app in, changes how Harmonia itself is set up
- * or restarts it, and whatever opens a window on the Mac. A phone that got lost can't use them to stay in after you
- * remove it. `path` is the same string server.ts matches its routes with.
+ * What's only for the Mac, to change and to read: whatever lets another phone or app in, how Harmonia itself is set up,
+ * and whatever opens a window on the Mac. A phone that got lost can't use it to stay in after you remove it, and isn't
+ * told codes, the names of keys or whose accounts they are. What a phone's page needs of all this is in /api/state
+ * (server.ts, stateFor). `path` is the same string server.ts matches its routes with.
  */
-export function macOnly(method: string, path: string): boolean {
-  if (/^\/api\/turn\//.test(path)) return true; // a chat session's own tools (job-tools.ts), which run on this computer
-  // Reading these gives a phone the open pairing code, so not even a GET.
-  if (path === "/api/mobile" || /^\/api\/mobile\/(on|tunnel|pair|devices)(\/|$)/.test(path)) return true;
-  if (method === "GET") return false;
+export function macOnly(path: string): boolean {
   return (
-    /^\/api\/(senders|tunnel|settings|restart|slack)(\/|$)/.test(path) ||
-    path === "/api/update/apply" ||
+    /^\/api\/turn(\/|$)/.test(path) || // a chat session's own tools (job-tools.ts), which run on this computer
+    path === "/api/mobile" || // it has the open pairing code
+    /^\/api\/mobile\/(on|tunnel|pair|devices)(\/|$)/.test(path) ||
+    /^\/api\/(settings|setup|restart|update|tunnel|slack)(\/|$)/.test(path) ||
+    (/^\/api\/senders(\/|$)/.test(path) && !/^\/api\/senders\/[^/]+\/logo$/.test(path)) || // the logos are next to messages
     path === "/api/cli-auth/login" ||
     /^\/api\/agents\/[^/]+\/open-session$/.test(path) ||
     /^\/api\/channels\/[^/]+\/(open-session|open-task|open-folder)$/.test(path) ||
@@ -190,13 +195,17 @@ export type PhonesDeps = {
   addresses?: (port: number) => Address[];
   /** The program that advertises the Mac on the local network; "" for none. */
   dnsSd?: string;
+  limits?: DoorLimits;
 };
 
 export class Phones {
   private file: string;
   private devices: Device[];
-  private listener?: Server<Socket>;
-  private port = 0; // what the settings said when the listener started
+  private http?: Server<Socket>; // what answers the phones, on this computer only: the door is in front of it
+  private door?: Door;
+  private port = 0; // what the settings said when the door opened
+  private outside = 0; // the port it's open on; 0 while it isn't
+  private syncing: Promise<unknown> = Promise.resolve();
   private bonjour?: Subprocess;
   private error?: string;
   private sockets = new Set<ServerWebSocket<Socket>>();
@@ -260,7 +269,7 @@ export class Phones {
         ...(d.model && { model: d.model }),
         createdAt: d.createdAt,
         ...(d.lastSeenAt && { lastSeenAt: d.lastSeenAt }),
-        push: !!d.push,
+        push: !!d.push && !this.replaced(d),
         online: this.live(d.id).length > 0,
       })),
       apns: { configured: this.deps.apns?.() ?? false },
@@ -270,10 +279,10 @@ export class Phones {
   }
 
   private addresses(): Address[] {
-    if (!this.listener) return [];
+    if (!this.outside) return [];
     const s = this.deps.settings();
     const url = s.tunnel ? this.deps.tunnelUrl?.() : undefined;
-    return [...(this.deps.addresses ?? networkAddresses)(this.listener.port!), ...(url ? [{ url, kind: "tunnel" as const }] : [])];
+    return [...(this.deps.addresses ?? networkAddresses)(this.outside), ...(url ? [{ url, kind: "tunnel" as const }] : [])];
   }
 
   /** Forgets a phone: its token stops working and its open connections end at once. */
@@ -283,24 +292,37 @@ export class Phones {
     this.devices.splice(i, 1);
     this.save();
     this.drop((s) => s.data.device === id);
+    // Its page has a moment to read why it was closed; then everything it still has open is cut, answered or not.
+    setTimeout(() => this.door?.dismiss(id), 500).unref?.();
     this.changed();
     return true;
   }
 
-  /** Where Apple delivers this phone's notifications, or undefined to stop them. */
+  /** Where Apple delivers this phone's notifications, or undefined to stop them. Another phone's entry is left alone
+   * whatever this one says: with the same target in two entries, each gets its say (PhonePushes). */
   setPush(d: Device, push: PushTarget | undefined) {
-    // The app paired again keeps its push token, so the phone's older entry would get every notification a second time.
-    if (push) for (const o of this.devices) if (o !== d && o.push?.token === push.token) delete o.push;
     if (push) d.push = push;
     else delete d.push;
     this.save();
     this.changed();
   }
 
-  /** Apple says a push token is gone. Only that one: the phone may have sent a new one meanwhile. */
-  forgetPush(id: string, token: string) {
-    const d = this.find(id);
-    if (d?.push?.token === token) this.setPush(d, undefined);
+  /**
+   * Whether this is an old entry of a phone that was paired again: a later one has the same push target, and this one
+   * hasn't been used since. The new pairing has a token of its own, so the old one never comes back, and its choices
+   * of what to notify don't count any more.
+   */
+  replaced = (d: Device): boolean =>
+    this.devices.slice(this.devices.indexOf(d) + 1).some((o) => d.push && o.push && targetKey(o.push) === targetKey(d.push) && (d.lastSeenAt ?? 0) <= o.createdAt);
+
+  /** Apple says a push target is gone. Only that very one: a phone may have sent a new one meanwhile, and one that gives
+   * another phone's token with the wrong environment mustn't make that phone's go away. */
+  forgetPush(push: PushTarget) {
+    const gone = this.devices.filter((d) => d.push && targetKey(d.push) === targetKey(push));
+    for (const d of gone) delete d.push;
+    if (!gone.length) return;
+    this.save();
+    this.changed();
   }
 
   setPrefs(d: Device, notify: NotifyLevel, muted: string[]) {
@@ -320,7 +342,7 @@ export class Phones {
 
   /** Opens a new code; the one before stops working. An error when no phone could reach this computer to use it. */
   startPairing(): string | undefined {
-    if (!this.listener) return this.error ?? "Turn phone access on first.";
+    if (!this.outside) return this.error ?? "Turn phone access on first.";
     this.closePairing();
     // The alphabet has 32 characters, so 5 random bits pick one evenly.
     const code = [...randomBytes(CODE_LENGTH)].map((b) => CODE_CHARS[b & 31]).join("");
@@ -354,9 +376,9 @@ export class Phones {
   }
 
   /** Checks a code. The code is used up by the phone that gets it right, and by the fifth one that gets it wrong. */
-  private redeem(typed: unknown): string | undefined {
+  private redeem(typed: string): string | undefined {
     if (!this.open || !this.isPairing()) return "No pairing code is open. On the Mac, open Phones and click Pair a phone.";
-    const code = String(typed ?? "").toUpperCase().replace(/[\s-]/g, "");
+    const code = typed.toUpperCase().replace(/[\s-]/g, "");
     if (timingSafeEqual(sha256(code), sha256(this.open.code))) return void this.closePairing();
     if (++this.open.tries < CODE_TRIES) return "That code isn't the one on the Mac. Check it and try again.";
     this.cancelPairing();
@@ -372,7 +394,7 @@ export class Phones {
     try {
       body = JSON.parse(await readUpTo(req, PAIR_BODY));
     } catch {}
-    if (!body || typeof body !== "object") return no("Send the pairing code as JSON.");
+    if (typeof body?.code !== "string") return no("Send the pairing code as JSON.");
     const err = this.redeem(body.code);
     if (err) return no(err);
     const token = `hmp_${randomBytes(32).toString("base64url")}`;
@@ -380,7 +402,7 @@ export class Phones {
     const d: Device = {
       id: randomBytes(4).toString("hex"),
       name: words(body.name, 60) || "iPhone",
-      platform: /^[a-z]{1,16}$/.test(body.platform) ? body.platform : "ios",
+      platform: typeof body.platform === "string" && /^[a-z]{1,16}$/.test(body.platform) ? body.platform : "ios",
       ...(model && { model }),
       tokenHash: sha256(token).toString("hex"),
       createdAt: this.now(),
@@ -406,14 +428,13 @@ export class Phones {
   }
 
   /** The paired phone a request proves to be, "none" when it brought no token at all, "bad" when it brought a wrong one. */
-  private callerOf(req: Request, proxied: boolean): Caller | "none" | "bad" {
+  private callerOf(req: Request, via: "lan" | "tunnel"): Extract<Caller, { kind: "device" }> | "none" | "bad" {
     const auth = req.headers.get("authorization");
     const cookies = (req.headers.get("cookie") ?? "").split(";").map((c) => c.trim()).filter((c) => c.startsWith(COOKIE)).map((c) => c.slice(COOKIE.length));
     if (auth === null && !cookies.length) return "none";
     // With a header the cookie isn't looked at: which rules a request falls under mustn't be up for choice.
     const bearer = auth?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? "";
-    let device: Device | undefined;
-    for (const t of auth === null ? cookies : [bearer]) device ??= this.deviceFor(t);
+    const device = (auth === null ? cookies : [bearer]).map((t) => this.deviceFor(t)).find((d) => d);
     if (!device) return "bad";
     if (!device.lastSeenAt || this.now() - device.lastSeenAt > 60_000) {
       device.lastSeenAt = this.now();
@@ -423,30 +444,46 @@ export class Phones {
     const origin = req.headers.get("origin");
     // Cookies are shared by every port of a host, so another web server on this Mac counts as the same site to a browser,
     // and SameSite=Strict lets its pages' requests bring the cookie. The Origin has the port in it.
-    const own = !!host && (origin === `http://${host}` || (proxied && origin === `https://${host}`));
-    return { kind: "device", device, cookie: auth === null, trusted: auth !== null || own };
+    const own = !!host && (origin === `http://${host}` || (via === "tunnel" && origin === `https://${host}`));
+    const still = () => {
+      const s = this.deps.settings();
+      return s.on && (via === "lan" || s.tunnel) && this.devices.includes(device);
+    };
+    return { kind: "device", device, cookie: auth === null, trusted: auth !== null || own, still };
   }
 
   // ----- The ways in -----
 
-  /** Starts, moves or stops the phones' listener, so that it matches the settings. An error if it couldn't start. */
-  sync(): string | undefined {
+  /** Starts, moves or stops the phones' listener, so that it matches the settings. An error if it couldn't start. One at a
+   * time: opening the door takes a moment, and two clicks in it mustn't leave two of them. */
+  sync(): Promise<string | undefined> {
+    const next = this.syncing.then(() => this.match());
+    this.syncing = next.catch(() => {});
+    return next;
+  }
+
+  private async match(): Promise<string | undefined> {
     const s = this.deps.settings();
     if (!s.on || !s.tunnel) this.drop((x) => x.data.via === "tunnel");
-    if (!s.on || (this.listener && this.port !== s.port)) this.stop();
+    if (!s.on || (this.door && this.port !== s.port)) this.stop();
     this.error = undefined;
-    if (s.on && !this.listener) {
+    if (s.on && !this.door) {
+      this.http = Bun.serve<Socket>({
+        port: 0,
+        hostname: "127.0.0.1",
+        idleTimeout: 30, // between a phone's requests; one that's being answered gets longer (enter)
+        development: false,
+        error: plainError,
+        websocket: this.websocket(),
+        fetch: (req, server) => this.fromNetwork(req, server),
+      });
+      this.door = new Door(this.http.port!, onLocalNetwork, this.deps.limits);
+      this.port = s.port;
       try {
-        this.listener = Bun.serve<Socket>({
-          port: s.port,
-          hostname: "0.0.0.0",
-          idleTimeout: 120,
-          websocket: this.websocket(),
-          fetch: (req, server) => this.fromNetwork(req, server),
-        });
-        this.port = s.port;
-        this.advertise(this.listener.port!);
+        this.outside = await this.door.open(s.port, "0.0.0.0");
+        this.advertise(this.outside);
       } catch (e) {
+        this.stop();
         this.error = (e as { code?: string }).code === "EADDRINUSE" ? `Port ${s.port} is in use by another program. Set another one in Settings (mobilePort).` : `Phones can't connect: ${(e as Error).message}`;
         console.error(`[phones] ${this.error}`);
       }
@@ -486,16 +523,26 @@ export class Phones {
 
   /** A request on the phones' own listener. */
   private async fromNetwork(req: Request, server: Server<Socket>): Promise<Response | undefined> {
-    if (isProxied(req)) {
-      if (!this.deps.settings().tunnel) return json({ error: "Phones reach this Mac directly. To let them in through a tunnel, turn that on under Phones on the Mac." }, 403);
-      return ((await this.enter(req, server, "tunnel")) ?? { response: json(NOT_PAIRED, 401) }).response;
-    }
-    if (!onLocalNetwork(server.requestIP(req)?.address)) return json({ error: "Only phones on this Mac's own network can connect." }, 403);
+    const port = server.requestIP(req)?.port;
+    // The door knows every connection it passes on, so this is a program on the Mac that found the port behind it.
+    if (port === undefined || this.door?.address(port) === undefined) return json({ error: "Phones come in on another port." }, 403);
+    const { response } = await this.answer(req, server, port);
+    // Until a phone has shown its token, one answer is all a connection is for.
+    if (response && !this.door?.knows(port)) response.headers.set("connection", "close");
+    return response;
+  }
+
+  private async answer(req: Request, server: Server<Socket>, port: number): Promise<Entered> {
+    const no = (data: object, status: number) => ({ response: json(data, status) });
+    const proxied = isProxied(req);
+    if (proxied && !this.deps.settings().tunnel) return no({ error: "Phones reach this Mac directly. To let them in through a tunnel, turn that on under Phones on the Mac." }, 403);
     const path = pathOf(req);
-    if (path === undefined) return new Response("Bad request", { status: 400 });
-    if (path === "/mobile/pair" && req.method === "POST") return localName(req.headers.get("host")) ? this.pair(req) : json(BY_ADDRESS, 403);
-    if (path === "/mobile/hello" && req.method === "GET") return localName(req.headers.get("host")) ? this.hello() : json(BY_ADDRESS, 403);
-    return ((await this.enter(req, server, "lan")) ?? { response: json(NOT_PAIRED, 401) }).response;
+    if (path === undefined) return no({ error: "Bad request." }, 400);
+    if (!proxied && ((path === "/mobile/pair" && req.method === "POST") || (path === "/mobile/hello" && req.method === "GET"))) {
+      if (!localName(req.headers.get("host"))) return no(BY_ADDRESS, 403);
+      return { response: path === "/mobile/pair" ? await this.pair(req) : this.hello() };
+    }
+    return (await this.enter(req, server, proxied ? "tunnel" : "lan", port)) ?? no(NOT_PAIRED, 401);
   }
 
   /**
@@ -508,12 +555,14 @@ export class Phones {
     return s.on && s.tunnel ? this.enter(req, server, "tunnel") : undefined;
   }
 
-  /** Lets a paired phone through to the page and its API. Undefined when the request brought no token. */
-  private async enter(req: Request, server: Server<Socket>, via: "lan" | "tunnel"): Promise<Entered | undefined> {
-    const caller = this.callerOf(req, via === "tunnel");
+  /** Lets a paired phone through to the page and its API. Undefined when the request brought no token. `port`: its
+   * connection at the door, if it came in there. */
+  private async enter(req: Request, server: Server<Socket>, via: "lan" | "tunnel", port?: number): Promise<Entered | undefined> {
+    const caller = this.callerOf(req, via);
     if (caller === "none") return;
     const path = pathOf(req);
-    if (caller === "bad" || caller.kind !== "device" || path === undefined) return { response: json(NOT_PAIRED, 401) };
+    if (caller === "bad" || path === undefined) return { response: json(NOT_PAIRED, 401) };
+    if (port !== undefined && !this.door?.vouch(port, caller.device.id)) return { response: json({ error: "This phone has too many connections open." }, 503) };
     server.timeout(req, 120); // the tunnel's listener has a shorter one, for /mcp
     if (path === "/mobile/hello" && req.method === "GET") return { response: this.hello() };
     if (path === "/ws") {
@@ -521,7 +570,7 @@ export class Phones {
       if (!caller.trusted) return { response: json({ error: "forbidden" }, 403) };
       return server.upgrade(req, { data: { device: caller.device.id, via } }) ? {} : { response: new Response("upgrade failed", { status: 400 }) };
     }
-    if (macOnly(req.method, path)) return { response: json({ error: "That's only available on the Mac." }, 403) };
+    if (macOnly(path)) return { response: json({ error: "That's only available on the Mac." }, 403) };
     return { response: await this.deps.handle(req, server, caller) };
   }
 
@@ -547,8 +596,10 @@ export class Phones {
   stop() {
     this.closePairing();
     this.drop(() => true);
-    this.listener?.stop(true);
-    this.listener = undefined;
+    this.door?.close();
+    this.http?.stop(true);
+    this.door = this.http = undefined;
+    this.outside = 0;
     this.exit();
   }
 
@@ -563,6 +614,9 @@ export class Phones {
     b.kill();
   }
 }
+
+/** A push target as one string, to tell whether two phones' entries mean the same one. */
+export const targetKey = (p: PushTarget) => `${p.env} ${p.topic} ${p.token}`;
 
 const BY_ADDRESS = { error: "Use the Mac's IP address or its .local name." };
 

@@ -5,7 +5,7 @@ import type { ApnsResult, sendPush } from "./apns";
 import { ROSTER, USER_NAME, teammate } from "./roster";
 import { NotifyRules, type Notice, type NotifyContext } from "./notify-rules";
 import { channels, messages, type Channel, type Job, type Message } from "./store";
-import type { Device, NotifyLevel, Phones, PushTarget } from "./phones";
+import { targetKey, type Device, type NotifyLevel, type Phones, type PushTarget } from "./phones";
 import type { Event, SessionView } from "./team";
 
 const TEXT = 300;
@@ -149,7 +149,8 @@ export type PhoneApiDeps = { phones: Phones; sessions: () => SessionView[]; cloc
 
 const LEVELS: NotifyLevel[] = ["all", "mentions", "off"];
 
-/** Answers /api/mobile/… for a paired phone; undefined for a path it doesn't have. */
+/** Answers /api/mobile/… for a paired phone; undefined for a path it doesn't have. `body` is an object, of whatever the
+ * phone put in it: every field is checked to be what it should be before it's used. */
 export function phoneApi(d: Device, method: string, url: URL, body: any, deps: PhoneApiDeps): { status?: number; data: unknown } | undefined {
   const path = url.pathname.slice("/api/mobile/".length);
   const post = method === "POST";
@@ -164,7 +165,7 @@ export function phoneApi(d: Device, method: string, url: URL, body: any, deps: P
     return { data: channelMessages(c, Math.min(Math.max(limit || 20, 1), 200)) };
   }
   if (path === "push" && post) {
-    if (body?.token === null) deps.phones.setPush(d, undefined);
+    if (body.token === null) deps.phones.setPush(d, undefined);
     else {
       const push = pushTarget(body);
       if (typeof push === "string") return bad(push);
@@ -173,24 +174,24 @@ export function phoneApi(d: Device, method: string, url: URL, body: any, deps: P
     return { data: { ok: true, apns: deps.apns() } };
   }
   if (path === "seen" && post) {
-    const ts = Number(body?.ts);
-    if (!channels.has(String(body?.channelId))) return bad("No such channel.", 404);
-    if (!Number.isFinite(ts) || ts <= 0) return bad("ts is the time of the last message read, in milliseconds.");
+    const { channelId, ts } = body;
+    if (typeof channelId !== "string" || !channels.has(channelId)) return bad("No such channel.", 404);
+    if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return bad("ts is the time of the last message read, in milliseconds.");
     // Not past now: a phone whose clock is ahead would hide what's written until its time comes.
-    deps.phones.setSeen(d, String(body.channelId), Math.min(ts, now()));
+    deps.phones.setSeen(d, channelId, Math.min(ts, now()));
     return { data: { ok: true } };
   }
   if (path === "prefs" && post) {
-    if (!LEVELS.includes(body?.notify)) return bad(`notify is one of ${LEVELS.join(", ")}.`);
+    if (!LEVELS.includes(body.notify)) return bad(`notify is one of ${LEVELS.join(", ")}.`);
     // Only channels there are, so the list can't grow without end.
-    deps.phones.setPrefs(d, body.notify, Array.isArray(body.muted) ? [...new Set<string>(body.muted.map(String))].filter((id) => channels.has(id)) : []);
+    deps.phones.setPrefs(d, body.notify, Array.isArray(body.muted) ? [...new Set<string>(body.muted.filter((id: unknown) => typeof id === "string" && channels.has(id)))] : []);
     return { data: { ok: true } };
   }
 }
 
 /** Where to send a phone's pushes. The token goes in the path of a request to Apple, so it's checked to be one. */
 function pushTarget(b: any): PushTarget | string {
-  if (typeof b?.token !== "string" || !/^[0-9a-f]{32,400}$/i.test(b.token)) return "token is the phone's APNs device token, in hex.";
+  if (typeof b.token !== "string" || !/^[0-9a-f]{32,400}$/i.test(b.token)) return "token is the phone's APNs device token, in hex.";
   if (b.env !== "sandbox" && b.env !== "production") return 'env is "sandbox" or "production".';
   if (typeof b.topic !== "string" || !/^[A-Za-z0-9.-]{1,155}$/.test(b.topic)) return "topic is the app's bundle id.";
   return { token: b.token.toLowerCase(), env: b.env, topic: b.topic };
@@ -235,8 +236,12 @@ export class PhonePushes {
     if (!this.deps.apns()) return;
     const c = channels.get(channelId);
     const t = teammate(agentId);
+    const sent = new Set<string>();
     for (const d of this.deps.phones.list()) {
-      if (!d.push || this.deps.phones.inFront(d.id)) continue;
+      if (!d.push || this.deps.phones.replaced(d) || this.deps.phones.inFront(d.id)) continue;
+      // Two entries can mean the same phone, or one can claim another's target. The phone gets it once, if either wants
+      // it: so an entry can never keep another phone's notifications from it.
+      if (sent.has(targetKey(d.push))) continue;
       const n = rule({
         user: USER_NAME,
         teammate: t && { name: t.name, avatar: t.avatar },
@@ -246,6 +251,7 @@ export class PhonePushes {
         looking: false,
       });
       if (!n) continue;
+      sent.add(targetKey(d.push));
       void this.deliver(d, {
         aps: {
           alert: { title: n.title, body: n.body },
@@ -279,7 +285,7 @@ export class PhonePushes {
     const r = await this.deps.send(push, payload);
     if (!r.ok) {
       console.error(`[phones] a notification for ${d.name} didn't go out: ${r.reason}${r.status ? ` (${r.status})` : ""}`);
-      if (r.gone) this.deps.phones.forgetPush(d.id, push.token);
+      if (r.gone) this.deps.phones.forgetPush(push);
     }
     return r;
   }
