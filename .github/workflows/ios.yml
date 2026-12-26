@@ -83,6 +83,7 @@ jobs:
         id: stub
         run: |
           bun install --frozen-lockfile
+          sudo scutil --set ComputerName "Alex's MacBook Pro" # what the app shows as the Mac's name
           iosapp/Tests/stub-mac.sh "$RUNNER_TEMP/mac" && echo "up=true" >> "$GITHUB_OUTPUT" || [ $? = 3 ]
       - name: Pair, chat and take pictures
         if: steps.stub.outputs.up == 'true'

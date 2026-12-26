@@ -161,6 +161,20 @@ final class SampleTests: XCTestCase {
     XCTAssertTrue(arrived, "The Mac didn't get the reply")
   }
 
+  func test5DarkMode() async throws {
+    try begin()
+    XCUIDevice.shared.appearance = .dark
+    defer { XCUIDevice.shared.appearance = .light }
+    app.launch()
+    try require(onPage("csv-export").waitForExistence(timeout: 60), "The page didn't come up")
+    pause(4)
+    photograph("16 dark list")
+    let target = try await channel("csv-export")
+    app.open(try link("channel/\(target)"))
+    pause(4)
+    photograph("17 dark conversation")
+  }
+
   // MARK: Helpers
 
   /// What the Mac would have Apple deliver (phone-api.ts), handed to Tests/push-courier.sh.

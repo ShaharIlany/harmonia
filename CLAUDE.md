@@ -5,7 +5,7 @@ Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Ell
 **Main flow.** A user message (`Team.userMessage`, `team.ts`) → Mozart (`mozart.ts`, `decide`) picks who answers, or only a reaction, or nobody → the teammate's chat session (`Team.start`, run by `runAgent` in `runner.ts`, one session per teammate, shared by all channels) → optionally a job (`startJob` / `runJob`: its own Claude Code session in the channel's folder, started through the `start_job` tool from `job-tools.ts`) → the job's report comes back to the chat session as an event.
 
 ## Modules
-- `server.ts` HTTP + WebSocket API and static files; `main.ts` entry of the compiled binary (`--job-tools` runs `job-tools.ts`).
+- `server.ts` HTTP + WebSocket API and static files; `plain-error.ts` what any listener answers when handling a request threw; `main.ts` entry of the compiled binary (`--job-tools` runs `job-tools.ts`).
 - `team.ts` the core. Sections, by banner: From the user (routing, `coordinate`) · Restarting for an update · Chat turns (`wake`, `next`, `start`, `afterReply`) · Jobs (`startJob`, `runJob`, `postJobStatus`). `chatPrompt` and `jobPrompt` build the prompts from the `*-rules.md` files.
 - `mozart.ts` per-channel coordinator (Haiku, no tools) and the fallback rules when it fails. `roster.ts` loads `team.json`, @mention parsing.
 - `runner.ts` runs `claude -p`, tool lists, usage, and the stub (`stubRun`). `job-tools.ts` the stdio MCP server for chat sessions. `tool-catalog.ts` tools a teammate can request.
@@ -16,7 +16,7 @@ Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Ell
 - `mcp.ts` the MCP endpoint (`/mcp`, Streamable HTTP) for outside apps; `senders.ts` those apps (name, logo, hashed bearer token, `senders.json`). Through a tunnel only `/mcp` answers (`PROXIED`, `server.ts`). `tunnel.ts` the sidebar's cloudflared quick tunnel (`/api/tunnel`).
 - `candidate.ts` runs a pull request or branch as a second Harmonia (see below).
 - `sandbox.ts` macOS sandbox profile. `voice.ts` voice notes to text. `updates.ts` over-the-air updates.
-- `phones.ts` paired iPhones: the phones' own listener (off until turned on), pairing, device tokens (`devices.json`), what only the Mac may do (`macOnly`). `phone-api.ts` the device API (`/api/mobile/…`) and which phone gets a push for what. `qr.ts` the pairing code as an SVG. `apns.ts` sends one push to Apple. `public/notify-rules.js` what notifies and in what words, for the page and (through `notify-rules.ts`) the pushes.
+- `phones.ts` paired iPhones: the phones' own listener (off until turned on), pairing, device tokens (`devices.json`), what only the Mac may do (`macOnly`). `phone-door.ts` the TCP door in front of it, which limits what a caller without a token can use up. `phone-api.ts` the device API (`/api/mobile/…`) and which phone gets a push for what. `qr.ts` the pairing code as an SVG. `apns.ts` sends one push to Apple. `public/notify-rules.js` what notifies and in what words, for the page and (through `notify-rules.ts`) the pushes.
 - `iosapp/` the iPhone app: `App/` (pairing, the web view, notifications), `Widgets/`, `Tests/`, `project.yml` (XcodeGen writes the Xcode project), `build.sh`. `swift/HarmoniaKit/` the Swift that more than one target needs; its `WebBridge.swift` is compiled into the Mac app too (`macapp/build.sh`). `docs/ios.md` says where a feature for both apps goes.
 - `public/` the UI (`app.js`, `agent-page.js`, `slack-page.js`, `markdown.js`, `style.css`). `agents/` starter teammates. `docs/` brand and screenshots.
 
