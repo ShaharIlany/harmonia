@@ -2,7 +2,7 @@ import Foundation
 
 /// What the QR code on the Mac holds: `harmonia://pair?c=<code>&n=<Mac name>&u=<url>&u=<url>…`, with every address the
 /// phone might reach the Mac at, the local network first.
-public struct PairingLink: Equatable {
+public struct PairingLink: Equatable, Sendable {
     /// 8 characters, upper case, without the dashes or spaces a person may have typed.
     public var code: String
     public var name: String

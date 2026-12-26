@@ -4,7 +4,7 @@ import Security
 #endif
 
 /// This phone's pairing: where the Mac is, and the secret that proves who is asking.
-public struct ServerLink: Codable, Equatable {
+public struct ServerLink: Codable, Equatable, Sendable {
     public var url: URL
     public var token: String
     /// The Mac's name.

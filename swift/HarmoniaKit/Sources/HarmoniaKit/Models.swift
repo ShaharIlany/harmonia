@@ -4,7 +4,7 @@ import Foundation
 // are the same moments as a Date. Decoding is lenient (Lenient.swift).
 
 /// `GET /mobile/hello`: who answers at this address, before pairing.
-public struct Hello: Codable, Equatable {
+public struct Hello: Codable, Equatable, Sendable {
     public var app: String
     /// The Mac's name.
     public var name: String
@@ -33,7 +33,7 @@ public struct Hello: Codable, Equatable {
 }
 
 /// `GET /api/mobile/summary`: everything the widgets show, in one request.
-public struct Summary: Codable, Equatable {
+public struct Summary: Codable, Equatable, Sendable {
     public var user: String
     /// When the Mac wrote this.
     public var at: Double
@@ -70,7 +70,7 @@ public struct Summary: Codable, Equatable {
         badge = c.count(.badge)
     }
 
-    public struct Server: Codable, Equatable {
+    public struct Server: Codable, Equatable, Sendable {
         public var name: String
         public var version: String
 
@@ -87,8 +87,8 @@ public struct Summary: Codable, Equatable {
     }
 
     /// Something that waits on the user: a teammate can't go on, or asked something.
-    public struct Waiting: Codable, Equatable, Identifiable {
-        public enum Kind: String, Codable, Equatable {
+    public struct Waiting: Codable, Equatable, Sendable, Identifiable {
+        public enum Kind: String, Codable, Equatable, Sendable {
             /// A teammate wants to use a tool: Allow or Deny.
             case permission
             /// A teammate asks for a tool it doesn't have.
@@ -146,8 +146,8 @@ public struct Summary: Codable, Equatable {
     }
 
     /// A teammate that is busy right now, in a chat turn or on a job.
-    public struct Working: Codable, Equatable, Identifiable {
-        public enum What: String, Codable, Equatable {
+    public struct Working: Codable, Equatable, Sendable, Identifiable {
+        public enum What: String, Codable, Equatable, Sendable {
             case chat, job
             /// A kind of work this version of the app doesn't know yet.
             case other
@@ -200,7 +200,7 @@ public struct Summary: Codable, Equatable {
         }
     }
 
-    public struct Channel: Codable, Equatable, Identifiable {
+    public struct Channel: Codable, Equatable, Sendable, Identifiable {
         public var id: String
         public var name: String
         /// The name as shown: "#launch", or the teammate's name for a direct chat.
@@ -230,7 +230,7 @@ public struct Summary: Codable, Equatable {
         }
     }
 
-    public struct Last: Codable, Equatable {
+    public struct Last: Codable, Equatable, Sendable {
         /// A teammate's id, "user" or "system".
         public var author: String
         public var authorName: String
@@ -262,8 +262,8 @@ public struct Summary: Codable, Equatable {
     }
 
     /// A teammate.
-    public struct Member: Codable, Equatable, Identifiable {
-        public enum Status: String, Codable, Equatable {
+    public struct Member: Codable, Equatable, Sendable, Identifiable {
+        public enum Status: String, Codable, Equatable, Sendable {
             case idle, working, waiting
             /// A status this version of the app doesn't know yet.
             case other
@@ -300,7 +300,7 @@ public struct Summary: Codable, Equatable {
 }
 
 /// `GET /api/mobile/channels/<id>/messages`: a channel's newest messages, oldest first.
-public struct ChannelMessages: Codable, Equatable {
+public struct ChannelMessages: Codable, Equatable, Sendable {
     public var channel: Channel
     public var messages: [Message]
 
@@ -315,7 +315,7 @@ public struct ChannelMessages: Codable, Equatable {
         messages = c.list(.messages)
     }
 
-    public struct Channel: Codable, Equatable, Identifiable {
+    public struct Channel: Codable, Equatable, Sendable, Identifiable {
         public var id: String
         public var name: String
         public var label: String
@@ -337,7 +337,7 @@ public struct ChannelMessages: Codable, Equatable {
         }
     }
 
-    public struct Message: Codable, Equatable, Identifiable {
+    public struct Message: Codable, Equatable, Sendable, Identifiable {
         public var id: String
         /// A teammate's id, "user" or "system".
         public var author: String

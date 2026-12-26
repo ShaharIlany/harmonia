@@ -23,7 +23,7 @@ public struct HarmoniaError: Error, LocalizedError, Equatable {
 }
 
 /// Talks to the Mac's device API (phones.ts) for native code: pairing, widgets, push registration.
-public struct HarmoniaClient {
+public struct HarmoniaClient: Sendable {
     public var link: ServerLink
     public var session: URLSession
     /// Seconds without an answer before giving up. Short, because iOS gives a widget only a few seconds to refresh,
