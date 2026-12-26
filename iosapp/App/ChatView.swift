@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// The chat: the Mac's page over the whole screen, and what to say when it can't be shown.
+/// The chat: the Mac's page over the whole screen, and what to say when there's no page to show.
 struct ChatView: View {
   @ObservedObject var web: WebController
   @EnvironmentObject private var model: AppModel
@@ -22,7 +22,8 @@ struct ChatView: View {
           Button("Pair again") { Task { await model.unpair() } }.buttonStyle(.main)
         }
       } else if web.page == .shown {
-        if !web.reachable { lostBanner }
+        // Nothing over the chat: the page says itself when the Mac goes away, and stays readable.
+        EmptyView()
       } else if !web.reachable {
         Notice(
           symbol: "desktopcomputer.trianglebadge.exclamationmark", title: "Can't reach \(mac)",
@@ -37,22 +38,6 @@ struct ChatView: View {
     }
     .animation(.easeOut(duration: 0.2), value: web.page)
     .animation(.easeOut(duration: 0.2), value: web.reachable)
-  }
-
-  /// The chat stays readable while the Mac is away.
-  private var lostBanner: some View {
-    HStack(spacing: 10) {
-      ProgressView()
-      Text("Can't reach \(mac). Trying again…").font(.footnote).lineLimit(2)
-      Button("Retry") { web.tryAgain() }.font(.footnote.weight(.semibold))
-    }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 9)
-    .background(.regularMaterial, in: Capsule())
-    .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-    .padding(.top, 6)
-    .padding(.horizontal, 12)
-    .transition(.move(edge: .top).combined(with: .opacity))
   }
 }
 

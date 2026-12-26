@@ -49,6 +49,9 @@ No dependencies, no API key: everything runs on the `claude` CLI sign-in.
 `harmonia-server.exe` from `Harmonia-windows-x64.zip` and open http://localhost:4747 in your browser. It needs the `claude` CLI on your PATH, signed in.
 More in [Windows](docs/windows.md).
 
+**iPhone:** the same chat on your phone, with notifications and widgets, paired with your Mac over the Wi-Fi or
+Tailscale. You build the app yourself: [The iPhone app](docs/ios.md).
+
 ## First steps
 
 Open the **Setup check** link at the bottom of the sidebar: it lists what Harmonia still needs (Claude Code
@@ -84,6 +87,7 @@ To try a pull request before it's merged, ask Claude Code in a checkout: **"let 
 - [Slack](docs/slack.md): the Slack bridge, step by step.
 - [MCP](docs/mcp.md): connecting an outside Claude to Harmonia's MCP endpoint, through a tunnel.
 - [The Mac app](docs/mac-app.md): `Harmonia.app`, updates over the air, notifications, coming from Team Chat or the Teams bridge.
+- [The iPhone app](docs/ios.md): pairing, notifications, widgets, and building it.
 - [Windows](docs/windows.md): the Windows server.
 - [Releases](docs/releases.md): versions and how a push to `main` becomes a release.
 - [Settings](docs/settings.md): every `settings.json` key and environment variable.

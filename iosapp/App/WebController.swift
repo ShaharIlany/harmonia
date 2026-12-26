@@ -257,7 +257,11 @@ extension WebController: WKNavigationDelegate {
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     page = .shown
     tellActive()
-    titleChanged()
+    // The title changes once the page has asked the Mac what's unread. If nothing is, it stays as it is, so look anyway.
+    Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 5_000_000_000)
+      self?.titleChanged()
+    }
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

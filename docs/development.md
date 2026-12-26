@@ -66,7 +66,11 @@ under Mozart in [How it behaves](behaviour.md). It starts real `claude` runs, on
 | `env.ts` | Reads a `HARMONIA_*` setting, or its `TEAM_CHAT_*` name from before the rename |
 | `main.ts` | Entry point of the compiled server (`--job-tools` runs the job tools) |
 | `macapp/` | The Swift app shell, Info.plist, icon script and `build.sh` |
+| `iosapp/` | The iPhone app and its widgets: `project.yml` (the Xcode project is written from it), `build.sh`, the tests and their stub Harmonia |
+| `swift/HarmoniaKit/` | The Swift the Apple apps share: models, the phone's API client, the pairing, `WebBridge.swift` (in the Mac app too) |
 | `.github/workflows/release.yml` | Builds and publishes a release for every version tag |
+| `.github/workflows/release-ios.yml` | Adds the iPhone app to a release, and sends it to TestFlight when there's an Apple account |
+| `.github/workflows/ios.yml` | Builds and tests the iPhone app, its widgets and the Mac app on every push to a branch, with pictures of a sample run |
 | `.github/workflows/windows.yml` | Builds the Windows server and checks that it starts, for every PR and push to main |
 | `.github/workflows/tag.yml` | Tags every push to `main` as the next patch version, and starts its release |
 | `install.sh` | Installs the latest release (or builds from source) |
