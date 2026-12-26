@@ -47,6 +47,8 @@ xcode() {
   fi
   echo; echo "✘ $name failed. The errors (the whole log: $log):"
   grep -E "error:|failed:|Testing failed|\*\* .* FAILED|^Undefined symbols|ld: " "$log" | sed "s|$PWD/||" | awk '!seen[$0]++' | head -80 || true
+  # A UI test tells what it did when, which shows where one got stuck.
+  grep -E "^ +t = " "$log" | tail -60 || true
   echo; echo "The log's last lines:"; tail -25 "$log"
   return 1
 }
@@ -94,7 +96,7 @@ case "$MODE" in
     # Where the unit tests put pictures of every widget (xcodebuild hands TEST_RUNNER_… variables to the tests).
     export TEST_RUNNER_WIDGET_SNAPSHOTS="$OUT/widget-snapshots"
     xcode "$WHAT tests" test -destination "id=$SIM" -only-testing:"$TARGET" -resultBundlePath "$OUT/$WHAT.xcresult" \
-      -parallel-testing-enabled NO
+      -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance "${HARMONIA_TEST_SECONDS:-300}"
     ;;
   --archive | --ipa | --testflight)
     if [ "$MODE" != --archive ]; then
