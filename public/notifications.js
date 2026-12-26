@@ -15,38 +15,31 @@
 
   const lookingAt = (channelId) =>
     !document.hidden && document.hasFocus() && window.__teamAppActive !== false && S.view === "channel" && S.current === channelId;
-  const plain = (text) =>
-    text.replace(/```[\s\S]*?```/g, "[code]").replace(/:?-{3,}:?/g, "").replace(/[*_`>#|]/g, " ").replace(/\s+/g, " ").trim();
+  // What notifies, and in what words, is in notify-rules.js: the phone's pushes follow the same rules.
+  const { forMessage, forJob, plain } = window.NotifyRules;
+  function context(channelId, agentId) {
+    const c = S.channels.find((x) => x.id === channelId);
+    return {
+      user: S.user,
+      teammate: byId(agentId),
+      channel: c && { name: c.name, dm: c.dm, label: chLabel(c) },
+      level: notifyLevel,
+      muted: muted.has(channelId),
+      looking: lookingAt(channelId),
+    };
+  }
 
-  function showNotification(channelId, title, body, urgent) {
-    if (notifyLevel === "off" || !("Notification" in window) || Notification.permission !== "granted") return;
-    const n = new Notification(title, { body: body.length > 180 ? body.slice(0, 179) + "…" : body, data: { channel: channelId, urgent }, tag: `${channelId}:${Date.now()}` });
+  function show(channelId, notice, message) {
+    if (!notice || !("Notification" in window) || Notification.permission !== "granted") return;
+    const { title, body, urgent, category } = notice;
+    // The apps' shells pick the notification's buttons (Reply, Allow, Deny) by category, and answer that message.
+    const data = { channel: channelId, urgent, category, ...(message && { message }) };
+    const n = new Notification(title, { body, data, tag: `${channelId}:${Date.now()}` });
     n.onclick = () => (window.focus(), openChannel(channelId), n.close && n.close());
   }
 
-  function notify(channelId, m) {
-    const t = byId(m.author);
-    if (!t || m.kind === "status" || m.kind === "job" || m.meta?.interim || lookingAt(channelId)) return;
-    const forMe = m.kind === "permission" || m.kind === "tools" || new RegExp(`@${S.user}\\b`, "i").test(m.text);
-    if (notifyLevel === "mentions" && !forMe) return;
-    // A muted channel stays quiet, except when a teammate is stuck waiting for your OK.
-    if (muted.has(channelId) && m.kind !== "permission" && m.kind !== "tools") return;
-    const c = S.channels.find((x) => x.id === channelId);
-    const where = c && !c.dm ? ` · #${c.name}` : "";
-    if (m.kind === "permission") return showNotification(channelId, `${t.avatar} ${t.name} needs your OK${where}`, `wants to use ${m.meta.permission.tool}`, true);
-    if (m.kind === "tools") return showNotification(channelId, `${t.avatar} ${t.name} asks for a tool${where}`, `${m.meta.toolRequest.tools.map((x) => x.name).join(", ")}: ${m.meta.toolRequest.reason}`, true);
-    if (m.kind === "error") return showNotification(channelId, `⚠️ ${t.name} hit an error${where}`, plain(m.text), false);
-    showNotification(channelId, `${t.avatar} ${t.name}${forMe ? " needs you" : ""}${where}`, plain(m.text), forMe);
-  }
-
-  function notifyJob(channelId, before, job) {
-    if (notifyLevel !== "all" || !before || before.status !== "running" || job.status === "running" || lookingAt(channelId)) return;
-    if (muted.has(channelId) && job.status !== "blocked") return;
-    const t = byId(job.agentId);
-    const c = S.channels.find((x) => x.id === channelId);
-    const what = { done: "finished", failed: "failed", stopped: "stopped", blocked: "needs permission" }[job.status] || job.status;
-    showNotification(channelId, `${t ? t.avatar + " " : ""}${job.id} ${what}${c ? ` · ${chLabel(c)}` : ""}`, job.title, job.status === "failed" || job.status === "blocked");
-  }
+  const notify = (channelId, m) => show(channelId, forMessage(m, context(channelId, m.author)), m.id);
+  const notifyJob = (channelId, before, job) => show(channelId, forJob(before, job, context(channelId, job.agentId)));
 
   // Used by app.js (the live events, the unread count, the composer) and the replies.
   window.Notifications = { notify, notifyJob, lookingAt, plain, askPermission: () => notifyLevel !== "off" && "Notification" in window && Notification.permission === "default" && Notification.requestPermission() };

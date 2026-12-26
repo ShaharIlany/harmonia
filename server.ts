@@ -6,7 +6,9 @@ import agentPageJs from "./public/agent-page.js" with { type: "file" };
 import slackPageJs from "./public/slack-page.js" with { type: "file" };
 import usagePageJs from "./public/usage-page.js" with { type: "file" };
 import setupPageJs from "./public/setup-page.js" with { type: "file" };
+import phonesPageJs from "./public/phones-page.js" with { type: "file" };
 import planUsageJs from "./public/plan-usage.js" with { type: "file" };
+import notifyRulesJs from "./public/notify-rules.js" with { type: "file" };
 import notificationsJs from "./public/notifications.js" with { type: "file" };
 import pictureViewerJs from "./public/picture-viewer.js" with { type: "file" };
 import feedbackJs from "./public/feedback.js" with { type: "file" };
@@ -17,7 +19,7 @@ import listsJs from "./public/lists.js" with { type: "file" };
 import cardsJs from "./public/cards.js" with { type: "file" };
 import styleCss from "./public/style.css" with { type: "file" };
 import rubikTtf from "./public/fonts/Rubik.ttf" with { type: "file" };
-import type { ServerWebSocket } from "bun";
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { openFolder, openInChrome, openPath, openUrl, revealPath, run, runInTerminal } from "./platform";
 import { EFFORTS, MODELS, deleteMemory, installStarterAgents, listMemories, memoryDir, readAgent, readMemory, validMemoryName, writeAgent, writeMemory } from "./agents";
 import { CHAT_EFFORTS, CHAT_MODELS, ROSTER, USER_NAME, teammate, updateTeammate } from "./roster";
@@ -35,6 +37,9 @@ import { liveSettings, readSettings, saveSettings, setupChecks } from "./setup";
 import { handleMcp } from "./mcp";
 import { createSender, deleteSender, listSenders, regenerateToken, senderLogo, updateSender, type SenderView } from "./senders";
 import { Tunnel, type TunnelState } from "./tunnel";
+import { DEFAULT_PORT, LOCAL, Phones, isProxied, type Caller, type PhonesView, type Socket } from "./phones";
+import { ChatClock, PhonePushes, phoneApi } from "./phone-api";
+import { apnsConfig, closePushes, sendPush } from "./apns";
 import { INLINE_IMAGE, MAX_FILE, attachmentPath, dropUnsent, fileSize, findAttachment, saveAttachment, stage, takeStaged } from "./attachments";
 
 const PORT = Number(process.env.PORT ?? 4747);
@@ -47,7 +52,9 @@ const PUBLIC: Record<string, string> = {
   "slack-page.js": slackPageJs,
   "usage-page.js": usagePageJs,
   "setup-page.js": setupPageJs,
+  "phones-page.js": phonesPageJs,
   "plan-usage.js": planUsageJs,
+  "notify-rules.js": notifyRulesJs,
   "notifications.js": notificationsJs,
   "picture-viewer.js": pictureViewerJs,
   "feedback.js": feedbackJs,
@@ -67,15 +74,24 @@ const ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]
 // check. Its requests still carry its own name in Host, so reading needs Host to be this server's.
 const HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 
-// Headers a tunnel or reverse proxy adds to what it forwards.
-const PROXIED = ["x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connecting-ip", "x-real-ip"];
-
-const sockets = new Set<ServerWebSocket<unknown>>();
+const sockets = new Set<ServerWebSocket<Socket>>();
+/** The page here at the Mac, and not the phones: the pairing code goes this way. */
+const broadcastHere = (e: { type: "phones"; phones: PhonesView }) => {
+  const data = JSON.stringify(e);
+  for (const s of sockets) if (!s.data?.device) s.send(data);
+};
+/** Codes and links in what the page shows that would let someone else in. A phone is never told them. */
+const noKeys = (key: string, value: unknown) => (key === "pairCode" || key === "loginUrl" ? undefined : value);
 let toSlack: ((e: Event) => void) | undefined; // the Slack bridge (below) follows every channel event
+let toPhones: ((e: Event) => void) | undefined; // and so do the pushes to phones
+const chatClock = new ChatClock();
 const broadcast = (e: Event | SlackEvent | { type: "roster"; roster: typeof ROSTER } | { type: "senders"; senders: SenderView[] } | { type: "tunnel"; tunnel: TunnelState } | { type: "usage"; usage: Usage } | { type: "appUpdate"; update: UpdateStatus }) => {
   const data = JSON.stringify(e);
-  for (const s of sockets) s.send(data);
+  const forPhones = e.type === "slack" || e.type === "tunnel" ? JSON.stringify(e, noKeys) : data;
+  for (const s of sockets) s.send(s.data?.device ? forPhones : data);
   if ("channelId" in e || e.type === "channel") toSlack?.(e as Event); // "channel": its status and task, in Slack's topic
+  if (e.type === "sessions") chatClock.update(e.sessions);
+  toPhones?.(e as Event);
 };
 mkdirSync(TEAM_AGENTS, { recursive: true });
 installStarterAgents(ROSTER.map((t) => t.id)); // before anything can wake a teammate
@@ -157,14 +173,41 @@ const tunnelDomain = () => {
   const s = liveSettings();
   return typeof s.tunnelHostname === "string" && s.tunnelHostname ? { hostname: s.tunnelHostname, name: typeof s.tunnelName === "string" && s.tunnelName ? s.tunnelName : "harmonia" } : undefined;
 };
-const tunnel = new Tunnel((req) => handleMcp(req, mcpDeps), (t) => broadcast({ type: "tunnel", tunnel: t }), setting("STUB") ? { published: async () => true } : {}, tunnelDomain);
+// Paired phones (phones.ts): a listener of their own on the network while phone access is on, with the page and API below
+// behind it.
+const phones = new Phones({
+  handle: (req, server, caller) => app.fetch(req, server, caller),
+  websocket: { open: (ws) => app.websocket.open!(ws), close: (ws, code, reason) => app.websocket.close!(ws, code, reason), message: () => {} },
+  settings: () => {
+    const s = liveSettings();
+    const port = Number(setting("MOBILE_PORT") ?? s.mobilePort);
+    return { on: s.mobileOn === true, port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PORT, tunnel: s.mobileTunnel === true };
+  },
+  user: USER_NAME,
+  version: () => updateStatus().version ?? "dev",
+  tunnelUrl: () => tunnel.status().url,
+  apns: () => !!apnsConfig(),
+  changed: () => broadcastHere({ type: "phones", phones: phones.view() }),
+});
+const pushes = new PhonePushes({ phones, send: sendPush, apns: () => !!apnsConfig() });
+toPhones = (e) => pushes.onEvent(e);
+const tunnel = new Tunnel(
+  (req) => handleMcp(req, mcpDeps),
+  (t) => {
+    broadcast({ type: "tunnel", tunnel: t });
+    broadcastHere({ type: "phones", phones: phones.view() }); // its address is one of the phones'
+  },
+  setting("STUB") ? { published: async () => true } : {},
+  tunnelDomain,
+  { fetch: (req, server) => phones.fromTunnel(req, server), websocket: phones.websocket() },
+);
 // A tunnel you left open comes back after a restart or an update (tunnelOn, set by the Tunnel button).
 if (liveSettings().tunnelOn === true) {
   const err = tunnel.start();
   if (err) console.error(`[tunnel] couldn't be reopened: ${err}`);
 }
-process.on("exit", () => tunnel.exit());
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.exit(), process.exit(0)));
+process.on("exit", () => (tunnel.exit(), phones.exit(), closePushes()));
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.exit(), phones.exit(), process.exit(0)));
 
 // Over-the-air updates (updates.ts). "Restart to update" restarts now: whatever is working is written down first and
 // picked up again by the next build. An automatic install waits until no teammate or job is working.
@@ -285,16 +328,20 @@ function startCliLogin() {
 
 // ---------- HTTP ----------
 
-Bun.serve({
-  port: PORT,
-  hostname: "127.0.0.1",
-  idleTimeout: 0,
+/**
+ * The page and its API, behind every way in: the listener on this computer (below), and the ones paired phones come in on
+ * (phones.ts), which have checked the phone's token by the time a request gets here. The listener says who's calling.
+ */
+const app = {
   websocket: {
     open: (ws) => void sockets.add(ws),
     close: (ws) => void sockets.delete(ws),
     message: () => {},
-  },
-  async fetch(req, server) {
+  } as WebSocketHandler<Socket>,
+  async fetch(req: Request, server: Server<Socket>, caller: Caller): Promise<Response | undefined> {
+    const phone = caller.kind === "device" ? caller : undefined;
+    /** Whether a request that changes something comes from the page itself, and not from another site in the browser. */
+    const fromPage = () => (phone ? phone.trusted : ORIGINS.has(req.headers.get("origin") ?? ""));
     let url: URL;
     try {
       url = new URL(req.url);
@@ -306,15 +353,15 @@ Bun.serve({
     // The MCP endpoint (mcp.ts), reached through a tunnel: not this page's Host or Origin, so a sender's bearer token
     // is what lets a request in. The sidebar's tunnel has a listener of its own (tunnel.ts); this one is for a tunnel
     // you run yourself in front of this port.
-    if (p === "/mcp") return handleMcp(req, mcpDeps);
+    if (p === "/mcp" && !phone) return handleMcp(req, mcpDeps);
     // Everything else, the WebSocket too, trusts that its caller is on this computer (an Origin header is easy to forge
     // outside a browser). A tunnel or proxy (cloudflared, ngrok) says it forwarded the request: through one, only /mcp
     // answers.
-    if (PROXIED.some((h) => req.headers.has(h))) return new Response("Only /mcp is reachable through a tunnel.", { status: 403 });
+    if (!phone && isProxied(req)) return new Response("Only /mcp is reachable through a tunnel.", { status: 403 });
 
-    if (p === "/ws") {
-      if (!ORIGINS.has(req.headers.get("origin") ?? "")) return new Response("forbidden", { status: 403 });
-      return server.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
+    if (p === "/ws" && !phone) {
+      if (!fromPage()) return new Response("forbidden", { status: 403 });
+      return server.upgrade(req, { data: {} }) ? undefined : new Response("upgrade failed", { status: 400 });
     }
 
     // A chat session's job tools (job-tools.ts) call back here, with a token that's only good for that turn.
@@ -328,7 +375,7 @@ Bun.serve({
     // here without asking first), its name and type in headers. It waits for the message (attachments.ts).
     const up = p.match(/^\/api\/channels\/([^/]+)\/upload$/);
     if (up && req.method === "POST") {
-      if (!ORIGINS.has(req.headers.get("origin") ?? "") || !req.headers.get("content-type")?.includes("application/octet-stream")) return json({ error: "forbidden" }, 403);
+      if (!fromPage() || !req.headers.get("content-type")?.includes("application/octet-stream")) return json({ error: "forbidden" }, 403);
       const ch = channels.get(up[1]);
       if (!ch) return json({ error: "not found" }, 404);
       if (ch.status === "archived") return json({ error: `#${ch.name} is archived. Unarchive it to post.` }, 409);
@@ -349,15 +396,18 @@ Bun.serve({
     }
 
     if (p.startsWith("/api/")) {
-      if (req.method === "GET" && !HOSTS.has(req.headers.get("host") ?? "")) return json({ error: "forbidden" }, 403);
+      if (!phone && req.method === "GET" && !HOSTS.has(req.headers.get("host") ?? "")) return json({ error: "forbidden" }, 403);
       if (req.method !== "GET") {
-        if (!ORIGINS.has(req.headers.get("origin") ?? "") || !req.headers.get("content-type")?.includes("application/json"))
+        if (!fromPage() || !req.headers.get("content-type")?.includes("application/json"))
           return json({ error: "forbidden" }, 403);
       }
       const body: any = req.method === "POST" ? await req.json().catch(() => ({})) : {};
       const post = req.method === "POST";
 
-      if (p === "/api/state") return json(state());
+      /** An answer that may hold a code or a link a phone mustn't see. */
+      const jsonNoKeys = (data: unknown) => (phone ? new Response(JSON.stringify(data, noKeys), { headers: { "content-type": "application/json;charset=utf-8" } }) : json(data));
+
+      if (p === "/api/state") return jsonNoKeys(phone ? { ...state(), device: { id: phone.device.id, name: phone.device.name } } : state());
 
       if (p === "/api/update/check" && post) {
         await checkForUpdates();
@@ -398,6 +448,7 @@ Bun.serve({
       if (p === "/api/settings" && !post) return json({ ...readSettings(), defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
       if (p === "/api/settings" && post) {
         const r = saveSettings(body);
+        if (!("error" in r) && ["mobileOn", "mobilePort", "mobileTunnel"].some((k) => k in body)) phones.sync();
         return "error" in r ? json(r, 400) : json({ ...r, defaultPermissionMode: defaultPermissionMode(), restartState: restartState() });
       }
       if (p === "/api/restart" && post) {
@@ -428,7 +479,7 @@ Bun.serve({
       }
 
       // ----- The tunnel (tunnel.ts) for /mcp. Like all of /api, never reachable through the tunnel itself (PROXIED). -----
-      if (p === "/api/tunnel" && !post) return json(tunnel.status());
+      if (p === "/api/tunnel" && !post) return jsonNoKeys(tunnel.status());
       if (p === "/api/tunnel/start" && post) {
         const err = tunnel.start();
         if (!err) saveSettings({ tunnelOn: true });
@@ -448,9 +499,35 @@ Bun.serve({
         return err ? json({ error: err, ...tunnel.status() }, 400) : json(tunnel.status());
       }
 
+      // ----- Phones (phones.ts): the panel here at the Mac, and what a paired phone asks for itself (phone-api.ts) -----
+      if (phone && p.startsWith("/api/mobile/")) {
+        const r = phoneApi(phone.device, req.method, url, body, { phones, sessions: () => team.sessions(), clock: chatClock, apns: () => !!apnsConfig() });
+        return r ? json(r.data, r.status) : json({ error: "not found" }, 404);
+      }
+      if (p === "/api/mobile" && !post) return json(phones.view());
+      const mo = p.match(/^\/api\/mobile\/(on|tunnel|pair\/start|pair\/cancel)$/);
+      if (mo && post) {
+        let err: string | undefined;
+        if (mo[1] === "pair/start") err = phones.startPairing();
+        else if (mo[1] === "pair/cancel") phones.cancelPairing();
+        else {
+          const r = saveSettings({ [mo[1] === "on" ? "mobileOn" : "mobileTunnel"]: body.on === true ? true : null });
+          err = "error" in r ? r.error : phones.sync();
+        }
+        return err ? json({ error: err, ...phones.view() }, 400) : json(phones.view());
+      }
+      const md = p.match(/^\/api\/mobile\/devices\/([0-9a-f]{8})\/(delete|test)$/);
+      if (md && post) {
+        const d = phones.find(md[1]);
+        if (!d) return json({ error: "No such phone." }, 404);
+        if (md[2] === "delete") return (phones.remove(d.id), json(phones.view()));
+        const err = await pushes.test(d);
+        return err ? json({ error: err }, 400) : json({ ok: true });
+      }
+
       // ----- Slack -----
       const slackState = () => ({ slack: slack.status(), links: slack.linkViews() });
-      if (p === "/api/slack" && !post) return json(slackState());
+      if (p === "/api/slack" && !post) return jsonNoKeys(slackState());
       const sa = p.match(/^\/api\/slack\/(connect|enabled|remove|repair|unlink|check)$/);
       if (sa && post) {
         let err: string | undefined;
@@ -715,6 +792,9 @@ Bun.serve({
     const type = file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
     return new Response(Bun.file(file), { headers: { "content-type": `${type}; charset=utf-8`, "cache-control": "no-cache" } });
   },
-});
+};
+
+Bun.serve<Socket>({ port: PORT, hostname: "127.0.0.1", idleTimeout: 0, websocket: app.websocket, fetch: (req, server) => app.fetch(req, server, LOCAL) });
+phones.sync();
 
 console.log(`Harmonia on http://localhost:${PORT}${setting("STUB") ? " (stub teammates)" : ""}`);

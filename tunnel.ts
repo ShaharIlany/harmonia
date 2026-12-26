@@ -3,11 +3,13 @@
 // a hostname on one of your domains (settings tunnelHostname), a named tunnel with that fixed address instead.
 // It runs the cloudflared program; nothing is added to Harmonia for it. cloudflared doesn't
 // forward to Harmonia's own port: it gets a listener of its own, on a port of its own, that answers /mcp and nothing
-// else, so the page, its API and its WebSocket can't be reached through the tunnel at all.
+// else, so the page, its API and its WebSocket can't be reached through the tunnel. The one exception is a paired phone
+// with its token, once you've let phones in through the tunnel (phones.ts, fromTunnel).
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Server, Subprocess } from "bun";
+import type { Server, Subprocess, WebSocketHandler } from "bun";
+import type { Entered, Socket } from "./phones";
 
 export type TunnelState = {
   state: "off" | "starting" | "on" | "failed";
@@ -48,7 +50,7 @@ const URL_RE = /https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com(?![\w./-]
 // goes with the server even when the server is killed or crashes and no exit handler runs. Closing stdin is also how
 // the tunnel is stopped. (Windows has no sh: there cloudflared runs on its own, and a crash can leave it behind.)
 // A job put in the background gets /dev/null as its stdin, so the watcher reads the server's pipe through fd 3.
-const TIED = `exec 3<&0
+export const TIED = `exec 3<&0
 "$@" </dev/null 3<&- & c=$!
 { cat <&3 >/dev/null; kill $c 2>/dev/null; } &
 exec 3<&-
@@ -115,18 +117,20 @@ export type TunnelOptions = {
 
 export class Tunnel {
   private child?: Subprocess;
-  private listener?: Server<undefined>;
+  private listener?: Server<Socket>;
   private view: View = { state: "off" };
   private loginChild?: Subprocess;
   private loginView: Pick<TunnelState, "login" | "loginUrl" | "loginDetail"> = {};
 
-  /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else. `opts` is what a test replaces; `domain`
-   * is the fixed address from settings, if any. */
+  /** `mcp` answers a request to /mcp; the tunnel's listener serves nothing else, except to a paired phone when you let
+   * phones in this way (`phones`, phones.ts: no answer when the request isn't one's). `opts` is what a test replaces;
+   * `domain` is the fixed address from settings, if any. */
   constructor(
     private mcp: (req: Request) => Promise<Response>,
     private emit: (t: TunnelState) => void,
     private opts: TunnelOptions = {},
     private domain: () => Domain | undefined = () => undefined,
+    private phones?: { fetch: (req: Request, server: Server<Socket>) => Promise<Entered | undefined>; websocket: WebSocketHandler<Socket> },
   ) {}
 
   status(): TunnelState {
@@ -151,11 +155,16 @@ export class Tunnel {
     const domain = this.domain();
     if (domain && !domainOk(domain)) return "The tunnel's domain settings (tunnelHostname, tunnelName) aren't valid. Set the domain again from the Tunnel menu, or clear it.";
     if (domain && !existsSync(certFile())) return "The tunnel's domain is set, but cloudflared isn't logged in to Cloudflare. Log in with Cloudflare again, or clear the domain.";
-    const mcp = this.mcp;
-    const listener = Bun.serve({
+    const { mcp, phones } = this;
+    const listener = Bun.serve<Socket>({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: (req) => (new URL(req.url).pathname === "/mcp" ? mcp(req) : new Response("Only /mcp is reachable through the tunnel.", { status: 404 })),
+      websocket: phones?.websocket ?? { message: () => {} },
+      fetch: async (req, server) => {
+        if (new URL(req.url).pathname === "/mcp") return mcp(req);
+        const phone = await phones?.fetch(req, server);
+        return phone ? phone.response : new Response("Only /mcp is reachable through the tunnel.", { status: 404 });
+      },
     });
     const origin = `http://127.0.0.1:${listener.port}`;
     const cmd = domain ? [bin, "tunnel", "--no-autoupdate", "run", "--url", origin, domain.name] : [bin, "tunnel", "--no-autoupdate", "--url", origin];

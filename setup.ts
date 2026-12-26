@@ -183,6 +183,9 @@ export const SETTING_SPECS: Record<string, Spec> = {
   tunnelHostname: { type: "string", live: true, hint: "A hostname on your Cloudflare domain (like mcp.example.com) for the tunnel to use, so its address stays the same. Set it from the Tunnel menu after logging in with Cloudflare. Empty: the tunnel gets a new random address each time." },
   tunnelName: { type: "string", live: true, hint: "The name of the Cloudflare tunnel behind tunnelHostname. Default: harmonia." },
   tunnelOn: { type: "bool", live: true, hint: "Set by the Tunnel button: on while you want the tunnel open, so it comes back by itself when Harmonia restarts or updates. Stopping the tunnel clears it." },
+  mobileOn: { type: "bool", live: true, hint: "Set on the Phones page: on lets the iPhones you paired connect to this computer over your own network. Off (the default): nothing outside this computer can reach Harmonia." },
+  mobilePort: { type: "string", live: true, env: "HARMONIA_MOBILE_PORT", hint: "The port phones connect on. Default: 4750. A phone you already paired looks for the old one, so pair it again after a change." },
+  mobileTunnel: { type: "bool", live: true, hint: "Set on the Phones page: on lets your paired phones in through the tunnel too, while it's open, so they work away from home." },
   apnsKeyFile: { type: "string", live: true, hint: "The path of your Apple push key (the AuthKey_….p8 file from your Apple Developer account), so this computer can send notifications to your iPhone. Works together with apnsKeyId and apnsTeamId." },
   apnsKeyId: { type: "string", live: true, hint: "The push key's 10-character id, shown next to the key in your Apple Developer account." },
   apnsTeamId: { type: "string", live: true, hint: "Your 10-character Apple Developer team id." },
@@ -202,7 +205,8 @@ export function readSettings() {
   }
   return {
     file: FILE,
-    values: Object.fromEntries(Object.keys(SETTING_SPECS).map((k) => [k, values[k]])),
+    // A port written by hand is a number, and the page's boxes hold text.
+    values: Object.fromEntries(Object.keys(SETTING_SPECS).map((k) => [k, k === "mobilePort" && typeof values[k] === "number" ? String(values[k]) : values[k]])),
     specs: SETTING_SPECS,
     // an environment variable beats the file, so the file's value does nothing while it's set
     envSet: Object.keys(SETTING_SPECS).filter((k) => SETTING_SPECS[k].env && process.env[SETTING_SPECS[k].env!] !== undefined),
@@ -230,6 +234,7 @@ export function saveSettings(body: any): { error: string } | { restart: string[]
     } else if (typeof v !== "string") return { error: `${key} must be text.` };
     if (spec.type === "dir" && !isDir(v as string)) return { error: `${key}: the folder ${v} doesn't exist.` };
     if (key === "updateFrom" && v !== "release" && v !== "source") return { error: `updateFrom must be "release" or "source".` };
+    if (key === "mobilePort" && !(/^\d{1,5}$/.test((v as string).trim()) && Number(v) >= 1024 && Number(v) <= 65535)) return { error: "mobilePort must be a port number from 1024 to 65535." };
     if (key === "permissionMode" && !["bypass", "acceptEdits", "ask"].includes(v as string)) return { error: `permissionMode must be "bypass", "acceptEdits" or "ask".` };
     patch[key] = spec.type === "list" ? (v as string[]).map((x) => x.trim()).filter(Boolean) : spec.type === "bool" ? v : (v as string).trim();
   }
