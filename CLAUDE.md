@@ -16,7 +16,7 @@ Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Ell
 - `mcp.ts` the MCP endpoint (`/mcp`, Streamable HTTP) for outside apps; `senders.ts` those apps (name, logo, hashed bearer token, `senders.json`). Through a tunnel only `/mcp` answers (`PROXIED`, `server.ts`). `tunnel.ts` the sidebar's cloudflared quick tunnel (`/api/tunnel`).
 - `candidate.ts` runs a pull request or branch as a second Harmonia (see below).
 - `sandbox.ts` macOS sandbox profile. `voice.ts` voice notes to text. `updates.ts` over-the-air updates.
-- `phones.ts` paired iPhones: the phones' own listener, pairing, device tokens. `phone-api.ts` what a phone asks for (`/api/mobile/…`). `apns.ts` a push to Apple. `public/notify-rules.js` what notifies and in what words, for the page and the pushes.
+- `phones.ts` paired iPhones: the phones' own listener (off until turned on), pairing, device tokens (`devices.json`), what only the Mac may do (`macOnly`). `phone-api.ts` the device API (`/api/mobile/…`) and which phone gets a push for what. `qr.ts` the pairing code as an SVG. `apns.ts` sends one push to Apple. `public/notify-rules.js` what notifies and in what words, for the page and (through `notify-rules.ts`) the pushes.
 - `iosapp/` the iPhone app: `App/` (pairing, the web view, notifications), `Widgets/`, `Tests/`, `project.yml` (XcodeGen writes the Xcode project), `build.sh`. `swift/HarmoniaKit/` the Swift that more than one target needs; its `WebBridge.swift` is compiled into the Mac app too (`macapp/build.sh`). `docs/ios.md` says where a feature for both apps goes.
 - `public/` the UI (`app.js`, `agent-page.js`, `slack-page.js`, `markdown.js`, `style.css`). `agents/` starter teammates. `docs/` brand and screenshots.
 
@@ -30,6 +30,8 @@ Real teammates need `~/.claude/agents/<id>.md` (copy `agents/*.md`) and the `cla
 Env vars: `HARMONIA_STUB`, `HARMONIA_DATA`, `PORT` (4747), `HARMONIA_USER`, `HARMONIA_CWD`, `HARMONIA_STATUS_MINUTES` (job status interval, 5), `HARMONIA_LINGER_MINUTES`, `HARMONIA_SLACK_API`. In PowerShell, `HARMONIA_STUB=1 bun ...` does not work: set `$env:HARMONIA_STUB = "1"` first, or use `bun run stub`. If a `tests/` folder exists, `bun test` runs it.
 
 The iPhone app builds only on a Mac with Xcode: `iosapp/build.sh --run` opens it in the Simulator, `--test unit` and `--test ui` run its tests. Without a Mac, push a branch and read the run of `ios.yml` (`gh api repos/<owner>/<repo>/actions/…`): its jobs print the compile errors at the end, and its artifacts hold the app and the pictures of a sample run.
+
+The device API's answers are kept in `tests/fixtures/mobile-*.json`, which the Swift tests decode too, so the server and the app can't drift apart. After an intended change: `UPDATE_FIXTURES=1 bun test tests/phones-api.test.ts`, and look at the diff.
 
 ## Trying a change before it's merged
 
@@ -58,7 +60,7 @@ the current checkout as they are. Trying a change doesn't include merging it, pu
 Every push to `main` is tagged as the next patch version (`tag.yml`) and released (`release.yml`), and installed apps update to it by themselves within 30 minutes. `[skip ci]` in the commit message prevents the tag and release. Never push to `main` to "try" something; use a branch. `windows.yml` builds and smoke-tests the Windows server on every PR. `ios.yml` builds the iPhone app, its widgets and the Mac app on every push to a branch. `release-ios.yml` adds the iPhone app to a release after the fact (`docs/releases.md`).
 
 ## Data, and what not to touch
-`paths.ts`: the data folder is `~/Library/Application Support/Harmonia` (Mac), `%APPDATA%\Harmonia` (Windows), `$XDG_DATA_HOME` or `~/.local/share/Harmonia` (Linux), `./data` when run from the repo, `HARMONIA_DATA` overrides. It holds `channels.json`, `team.json`, `slack.json`, `senders.json`, `attachments/`, `mozart/` and `settings.json`. Keys in `settings.json`: `teamAgentsDir`, `defaultCwd`, `clickupWorkspace`, `clickupTaskPrefix`, `updateFrom`, `updateRepo`, `updateBranch`, `autoUpdate`, `voiceLanguages`, `protectedAllow`, `protectedGuard`.
+`paths.ts`: the data folder is `~/Library/Application Support/Harmonia` (Mac), `%APPDATA%\Harmonia` (Windows), `$XDG_DATA_HOME` or `~/.local/share/Harmonia` (Linux), `./data` when run from the repo, `HARMONIA_DATA` overrides. It holds `channels.json`, `team.json`, `slack.json`, `senders.json`, `devices.json`, `attachments/`, `mozart/` and `settings.json`. Keys in `settings.json`: `teamAgentsDir`, `defaultCwd`, `clickupWorkspace`, `clickupTaskPrefix`, `updateFrom`, `updateRepo`, `updateBranch`, `autoUpdate`, `voiceLanguages`, `protectedAllow`, `protectedGuard`, `mobileOn`, `mobilePort`, `mobileTunnel`, `apnsKeyFile`, `apnsKeyId`, `apnsTeamId`.
 
 In tests and experiments never write to the real `~/.claude` or the real data folder (set `HARMONIA_DATA` to a temp folder, and `HOME` too if `agents.ts` is involved), and never start a real `claude` run: use `HARMONIA_STUB=1`.
 

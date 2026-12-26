@@ -17,7 +17,7 @@ final class Pairing: ObservableObject {
     busy = true
     problem = nil
     defer { busy = false }
-    guard let url = await Addresses.firstAnswering(urls) else {
+    guard let url = await HarmoniaClient.firstAnswering(urls) else {
       problem = "\(mac) doesn't answer. Check that it's awake with Harmonia open and phone access on, and that this phone is on the same Wi-Fi. If iOS asked about the local network, allow it and try again."
       return
     }
@@ -225,7 +225,7 @@ struct CodeEntryView: View {
         return pairing.fail("\(mac.name) announced itself but doesn't answer. Check that it's awake, and try again.")
       }
       await pairing.pair(code: code, at: [url], mac: mac.name)
-    } else if let url = Addresses.typed(address) {
+    } else if let url = macAddress(typed: address) {
       await pairing.pair(code: code, at: [url], mac: url.host ?? "The Mac")
     } else {
       pairing.fail("That address can't be right. It looks like 192.168.1.5:4750 or my-mac.local:4750.")

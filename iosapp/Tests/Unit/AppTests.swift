@@ -11,12 +11,12 @@ final class AppTests: XCTestCase {
   // MARK: Finding the Mac
 
   func testATypedAddressBecomesTheMacs() {
-    XCTAssertEqual(Addresses.typed("192.168.1.5")?.absoluteString, "http://192.168.1.5:4750")
-    XCTAssertEqual(Addresses.typed(" my-mac.local:4775 ")?.absoluteString, "http://my-mac.local:4775")
-    XCTAssertEqual(Addresses.typed("HTTP://10.0.0.2:4750/some/page?x=1#y")?.absoluteString, "http://10.0.0.2:4750")
-    XCTAssertEqual(Addresses.typed("https://harmonia.example.com")?.absoluteString, "https://harmonia.example.com")
+    XCTAssertEqual(macAddress(typed: "192.168.1.5")?.absoluteString, "http://192.168.1.5:4750")
+    XCTAssertEqual(macAddress(typed: " my-mac.local:4775 ")?.absoluteString, "http://my-mac.local:4775")
+    XCTAssertEqual(macAddress(typed: "HTTP://10.0.0.2:4750/some/page?x=1#y")?.absoluteString, "http://10.0.0.2:4750")
+    XCTAssertEqual(macAddress(typed: "https://harmonia.example.com")?.absoluteString, "https://harmonia.example.com")
     for wrong in ["", "  ", "my mac", "ftp://10.0.0.2", "http://", "http://user:pass@10.0.0.2"] {
-      XCTAssertNil(Addresses.typed(wrong), wrong)
+      XCTAssertNil(macAddress(typed: wrong), wrong)
     }
   }
 
@@ -33,16 +33,15 @@ final class AppTests: XCTestCase {
     url: URL(string: "http://192.168.1.5:4750")!, token: "hmp_secret", serverName: "Alex's MacBook", user: "Alex", deviceId: "0a1b2c3d")
 
   func testTheCookieIsForTheMacAndNobodyElse() throws {
-    let cookie = try XCTUnwrap(WebController.cookie(for: link))
+    let cookie = try XCTUnwrap(WebController.cookie(token: "hmp_secret", for: link.url))
     XCTAssertEqual(cookie.name, "harmonia_device")
     XCTAssertEqual(cookie.value, "hmp_secret")
     XCTAssertEqual(cookie.domain, "192.168.1.5")
     XCTAssertTrue(cookie.isHTTPOnly)
     XCTAssertFalse(cookie.isSecure)
     XCTAssertEqual(cookie.sameSitePolicy, .sameSiteStrict)
-    var tunnel = link
-    tunnel.url = URL(string: "https://harmonia.example.com")!
-    XCTAssertEqual(WebController.cookie(for: tunnel)?.isSecure, true)
+    let tunnel = try XCTUnwrap(URL(string: "https://harmonia.example.com"))
+    XCTAssertEqual(WebController.cookie(token: "hmp_secret", for: tunnel)?.isSecure, true)
   }
 
   /// WebKit asks an object whether it has a delegate method, by name. One whose Swift signature is slightly off compiles
@@ -103,12 +102,16 @@ final class AppTests: XCTestCase {
   }
 
   func testAWaitingItemsNotificationCanBeAnswered() {
-    let item = Summary.Waiting(
+    var item = Summary.Waiting(
       id: "m1", channelId: "c1", channel: "#launch", kind: .permission, agentId: "leo", agent: "Leo", avatar: "🦁", text: "wants to use Bash", ts: 0)
-    let content = BackgroundRefresh.notification(for: item)
+    var content = BackgroundRefresh.notification(for: item)
     XCTAssertEqual(content.title, "🦁 Leo needs your OK · #launch")
     XCTAssertEqual(content.categoryIdentifier, "PERMISSION")
     XCTAssertEqual(content.userInfo["message"] as? String, "m1")
     XCTAssertEqual(WebBridge.channel(of: content), "c1")
+
+    item.text = "wants to use Bash: rm -rf build && …"
+    content = BackgroundRefresh.notification(for: item)
+    XCTAssertEqual(content.categoryIdentifier, "PERMISSION_LONG", "Nobody should allow a command they can't see all of")
   }
 }

@@ -16,7 +16,10 @@ final class WebController: NSObject, ObservableObject {
   @Published private(set) var removed = false
 
   let view: WKWebView
-  private(set) var link: ServerLink
+  let link: ServerLink
+  /// Where the Mac is right now: the address it was paired at, or another of its addresses (Tailscale, away from home).
+  /// Not remembered: the page keeps pins and the theme per address, so each start tries the usual one first.
+  private(set) var address: URL
   private var missed = 0
   private var active = true
   private var watch: Task<Void, Never>?
@@ -26,6 +29,7 @@ final class WebController: NSObject, ObservableObject {
 
   init(link: ServerLink) {
     self.link = link
+    address = link.url
     view = WKWebView(frame: .zero, configuration: Self.configuration())
     super.init()
 
@@ -90,8 +94,11 @@ final class WebController: NSObject, ObservableObject {
 
   /// One look at the Mac. Returns how many seconds to wait before the next.
   private func look() async -> Double {
-    var answering = await Addresses.firstAnswering([link.url], token: link.token)
-    if answering == nil { answering = await Addresses.firstAnswering(Addresses.others(than: link.url), token: link.token) }
+    var answering = await HarmoniaClient.firstAnswering([address], token: link.token)
+    if answering == nil {
+      let others = ([link.url] + LinkStore.addresses).filter { $0 != address }
+      answering = await HarmoniaClient.firstAnswering(others, token: link.token)
+    }
     if Task.isCancelled { return 0 }
     guard let url = answering else {
       missed += 1
@@ -101,9 +108,8 @@ final class WebController: NSObject, ObservableObject {
     }
     missed = 0
     reachable = true
-    if url != link.url {
-      link.url = url
-      AppModel.shared.moved(to: url)
+    if url != address {
+      address = url
       page = .none
     }
     if page == .none && !removed { await load() }
@@ -112,10 +118,10 @@ final class WebController: NSObject, ObservableObject {
 
   private func load() async {
     page = .loading
-    if let cookie = Self.cookie(for: link) {
+    if let cookie = Self.cookie(token: link.token, for: address) {
       await view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
     }
-    view.load(URLRequest(url: link.url, timeoutInterval: 15))
+    view.load(URLRequest(url: address, timeoutInterval: 15))
   }
 
   func reload() {
@@ -125,17 +131,17 @@ final class WebController: NSObject, ObservableObject {
   }
 
   /// This phone's key, for the page. Scripts can't read it, and other sites' pages can't use it.
-  static func cookie(for link: ServerLink) -> HTTPCookie? {
+  static func cookie(token: String, for address: URL) -> HTTPCookie? {
     var properties: [HTTPCookiePropertyKey: Any] = [
       .name: "harmonia_device",
-      .value: link.token,
-      .domain: link.url.host ?? "",
+      .value: token,
+      .domain: address.host ?? "",
       .path: "/",
       .expires: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60),
       .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict.rawValue,
       HTTPCookiePropertyKey("HttpOnly"): "TRUE",
     ]
-    if link.url.scheme == "https" { properties[.secure] = "TRUE" }
+    if address.scheme == "https" { properties[.secure] = "TRUE" }
     return HTTPCookie(properties: properties)
   }
 
@@ -189,7 +195,7 @@ final class WebController: NSObject, ObservableObject {
   // MARK: Links
 
   private func isMac(_ url: URL) -> Bool {
-    url.host == link.url.host && url.port == link.url.port
+    url.host == address.host && url.port == address.port
   }
 
   /// The Mac's own pages (a job's transcript in a window of its own) open over the chat, everything else in the browser.

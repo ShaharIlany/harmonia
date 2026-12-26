@@ -54,7 +54,7 @@ enum BackgroundRefresh {
   /// Asks the Mac for the summary, gives it to the widgets, and with `notify` raises a notification for each new item
   /// that waits for your answer.
   static func check(notify: Bool) async {
-    guard let link = LinkStore.load(), let summary = try? await HarmoniaClient(link: link).summary() else { return }
+    guard let link = LinkStore.load(), let summary = try? await MacRoute(link: link).ask({ try await $0.summary() }) else { return }
     WidgetCache.shared.save(summary)
     WidgetCenter.shared.reloadAllTimelines()
     if notify {
@@ -78,7 +78,10 @@ enum BackgroundRefresh {
     content.body = item.text
     content.sound = .default
     content.threadIdentifier = item.channelId
-    content.categoryIdentifier = item.kind == .permission ? Notifier.Category.permission : Notifier.Category.message
+    // The Mac marks a command it had to cut with "…", and a banner shows no more than 180 characters.
+    let whole = !item.text.hasSuffix("…") && item.text.count <= 180
+    content.categoryIdentifier =
+      item.kind != .permission ? Notifier.Category.message : whole ? Notifier.Category.permission : Notifier.Category.longPermission
     content.interruptionLevel = .timeSensitive
     content.userInfo = ["channel": item.channelId, "message": item.id]
     return content

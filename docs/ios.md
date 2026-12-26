@@ -112,15 +112,16 @@ the phone stays in the phone's Keychain, and isn't part of its backups.
 open in Safari, 📎 offers your photos, the camera and your files, and a file a teammate sent goes to the share sheet.
 When the Mac doesn't answer, the app says so and keeps trying, also at the Mac's other addresses (Tailscale, once you
 leave the Wi-Fi). Pins, muted channels and the theme are kept per address, because the page keeps them in the browser's
-storage: the ones you set at home on the Wi-Fi aren't there when the phone comes in through Tailscale.
+storage: the ones you set at home on the Wi-Fi aren't there while the phone comes in through Tailscale.
 
 **Settings.** The phone's entry in the page's sidebar opens the app's own settings: which Mac, whether notifications
 arrive and how, reload, unpair. Unpairing clears the phone; the Mac lists it until you remove it there. A phone you
 lost: remove it on the Mac, and its key stops working at once.
 
 **Notifications.** You get the ones the Mac app would show you, and the 🔔 setting in the page's sidebar decides which.
-A message has **Reply**, a permission request **Allow** (this once) and **Deny**; Allow and Reply ask for Face ID when
-the phone is locked, since both make a teammate do something on your Mac. Tapping a notification opens its channel, and
+A message has **Reply**, a permission request **Allow** (this once) and **Deny**, or **Read it all** in place of Allow
+when the command is too long to show whole. Allow and Reply ask for Face ID when the phone is locked, since both make a
+teammate do something on your Mac. Tapping a notification opens its channel, and
 the app's icon counts what's unread. How they arrive:
 
 | | |
@@ -128,6 +129,20 @@ the app's icon counts what's unread. How they arrive:
 | The app is open | From the page, as on the Mac. |
 | The app is closed, and the Mac has a push key from Apple | As a push, at once. |
 | The app is closed, and there's no push key | Only at iOS's own pace: every now and then it lets the app ask the Mac what's waiting for your answer. That can take hours. |
+
+**Widgets.** Touch and hold the home screen, **Edit**, **Add Widget**, Harmonia. (For the Lock Screen: touch and hold
+it, **Customize**.)
+
+| | |
+|---|---|
+| **Team** (small, medium) | Who is working right now, on what, and for how long. |
+| **Needs you** (small, medium, Lock Screen) | Requests and questions that wait on you, and how many. In the medium size you can **Allow** (this once) or **Deny** a request right there; the phone has to be unlocked. Allow only shows next to the whole request: a longer one says **Read it all** and opens the channel. |
+| **Channel** (medium, large) | The latest messages of a channel. Touch and hold the widget, **Edit Widget**, to pick one; without a pick it shows the channel that was active last. |
+
+A tap opens the channel. iOS decides how often a widget may ask the Mac for news, about every 15 minutes at best, and at
+once when you leave the app or a push arrives. When the Mac doesn't answer, a widget keeps showing what it last knew,
+with how long ago that was. The Lock Screen shows who needs you and what for; to hide that while the phone is locked,
+turn off **Lock Screen Widgets** in Settings, Face ID & Passcode.
 
 ## Try it in the Simulator
 
@@ -184,11 +199,13 @@ You don't need a Mac to work on it. Every push to a branch runs
 [ios.yml](../.github/workflows/ios.yml) on GitHub's Macs: the shared Swift's tests, the app and its widgets with their
 tests, the Mac app, and a sample run. For that one the app is paired with a Harmonia with canned teammates
 (`iosapp/Tests/stub-mac.sh`) and goes through a chat, a notification and its settings; the pictures are the run's
-artifact `ios-screenshots`, and the app itself is `Harmonia-iOS-Simulator`. On a Mac:
+artifact `ios-screenshots`, the widgets drawn with made-up data are `ios-widgets`
+(`iosapp/Tests/Unit/WidgetSnapshotTests.swift`), and the app itself is `Harmonia-iOS-Simulator`. On a Mac:
 
 ```bash
 iosapp/build.sh --test unit
 iosapp/Tests/stub-mac.sh /tmp/harmonia-stub
+iosapp/Tests/push-courier.sh /tmp/harmonia-push.apns &      # plays Apple's push servers
 TEST_RUNNER_HARMONIA_MAC=http://127.0.0.1:4776 TEST_RUNNER_HARMONIA_PHONE_ADDRESS=127.0.0.1:4777 \
-  iosapp/build.sh --test ui
+  TEST_RUNNER_HARMONIA_PUSHBOX=/tmp/harmonia-push.apns iosapp/build.sh --test ui
 ```

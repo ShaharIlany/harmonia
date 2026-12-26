@@ -16,7 +16,7 @@ struct SettingsView: View {
         if let link = model.link {
           Section {
             LabeledContent("Mac", value: link.serverName)
-            LabeledContent("Address", value: address(link.url))
+            LabeledContent("Address", value: address(model.web?.address ?? link.url))
             if !macVersion.isEmpty { LabeledContent("Harmonia there", value: macVersion) }
             LabeledContent("You", value: link.user)
           } header: {
@@ -55,7 +55,7 @@ struct SettingsView: View {
     }
     .task {
       await notifier.refresh()
-      if let url = model.link?.url, let hello = try? await HarmoniaClient.hello(url) { macVersion = hello.version }
+      if let web = model.web, let hello = try? await HarmoniaClient.hello(web.address, token: web.link.token) { macVersion = hello.version }
     }
   }
 

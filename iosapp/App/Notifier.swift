@@ -20,8 +20,10 @@ final class Notifier: NSObject, ObservableObject {
   }
 
   // The categories a push names in its payload, and the page in its notifications (public/notify-rules.js).
-  enum Category { static let message = "MESSAGE", permission = "PERMISSION", job = "JOB" }
-  enum Action { static let reply = "REPLY", allow = "ALLOW", deny = "DENY" }
+  enum Category {
+    static let message = "MESSAGE", permission = "PERMISSION", longPermission = "PERMISSION_LONG", job = "JOB"
+  }
+  enum Action { static let reply = "REPLY", allow = "ALLOW", deny = "DENY", read = "READ" }
 
   @Published private(set) var allowed: UNAuthorizationStatus = .notDetermined
   @Published private(set) var push = Push.unknown {
@@ -40,9 +42,12 @@ final class Notifier: NSObject, ObservableObject {
       textInputButtonTitle: "Send", textInputPlaceholder: "Message")
     let allow = UNNotificationAction(identifier: Action.allow, title: "Allow", options: [.authenticationRequired])
     let deny = UNNotificationAction(identifier: Action.deny, title: "Deny", options: [.destructive])
+    let read = UNNotificationAction(identifier: Action.read, title: "Read it all", options: [.foreground])
     center.setNotificationCategories([
       UNNotificationCategory(identifier: Category.message, actions: [reply], intentIdentifiers: []),
       UNNotificationCategory(identifier: Category.permission, actions: [allow, deny], intentIdentifiers: []),
+      // A command too long to show whole can't be allowed from here: nobody should allow what they can't read.
+      UNNotificationCategory(identifier: Category.longPermission, actions: [read, deny], intentIdentifiers: []),
       UNNotificationCategory(identifier: Category.job, actions: [], intentIdentifiers: []),
     ])
     if LinkStore.isPaired { UIApplication.shared.registerForRemoteNotifications() }
@@ -77,7 +82,7 @@ final class Notifier: NSObject, ObservableObject {
   private func sendToken() async {
     guard let token, let link = LinkStore.load() else { return }
     do {
-      let apns = try await PushRegistration.send(token, to: link)
+      let apns = try await MacRoute(link: link).ask { try await PushRegistration.send(token, to: $0.link) }
       push = apns ? .on : .macHasNoKey
     } catch let error as HarmoniaError where error.isUnpaired {
       AppModel.shared.web?.markRemoved()
@@ -87,7 +92,9 @@ final class Notifier: NSObject, ObservableObject {
   /// Unpairing: no more pushes for a phone that has left.
   func forget(_ link: ServerLink) async {
     if token != nil {
-      try? await HarmoniaClient(link: link).registerPush(token: nil, env: PushRegistration.environment, topic: PushRegistration.topic)
+      try? await MacRoute(link: link).ask {
+        try await $0.registerPush(token: nil, env: PushRegistration.environment, topic: PushRegistration.topic)
+      }
     }
     push = .unknown
     setBadge(0)
@@ -137,7 +144,7 @@ final class Notifier: NSObject, ObservableObject {
       await answer("Your answer didn't reach the Mac", response) {
         try await $0.answerPermission(channel: response.channel, messageId: response.message, allow: allow)
       }
-    case UNNotificationDefaultActionIdentifier:
+    case Action.read, UNNotificationDefaultActionIdentifier:
       if !response.channel.isEmpty { AppModel.shared.openChannel(response.channel) }
     default:
       break
@@ -148,7 +155,7 @@ final class Notifier: NSObject, ObservableObject {
   private func answer(_ failed: String, _ response: Response, _ send: (HarmoniaClient) async throws -> Void) async {
     guard let link = LinkStore.load() else { return }
     do {
-      try await send(HarmoniaClient(link: link))
+      try await MacRoute(link: link).ask(send)
       WidgetCache.shared.forgetWaiting(response.message)
       WidgetCenter.shared.reloadAllTimelines()
     } catch {
@@ -221,7 +228,7 @@ enum PushRegistration {
     request.setValue("Bearer \(link.token)", forHTTPHeaderField: "Authorization")
     request.httpShouldHandleCookies = false // the web view's cookie would ask for an Origin, which this isn't
     request.httpBody = try JSONSerialization.data(withJSONObject: ["token": token, "env": environment, "topic": topic])
-    let (data, response) = try await URLSession.shared.data(for: request)
+    guard let (data, response) = try? await URLSession.shared.data(for: request) else { throw HarmoniaError(message: "", status: 0) }
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     guard status == 200 else { throw HarmoniaError(message: answer?["error"] as? String ?? "", status: status) }
