@@ -442,10 +442,13 @@ export class Team {
     if (job) {
       // Already running (another of its cards was allowed first): a second run on the session would mix the two up.
       const live = this.runningOnSession(ch, job);
+      if (decision === "denied") {
+        const run = live ?? job;
+        run.denied = [...(run.denied ?? []), { rule: p.rule, summary: p.summary }]; // until its run, or its next one, ends
+        saveChannels();
+      }
       if (live) {
         if (decision === "denied") {
-          live.deniedMeanwhile = [...(live.deniedMeanwhile ?? []), p.rule];
-          saveChannels();
           this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${live.id} "${live.title}" is still running, without it.`);
           return this.wake(ch, job.agentId);
         }
@@ -454,6 +457,11 @@ export class Team {
         return saveChannels();
       }
       if (decision === "denied") {
+        // Only a job that waits on its cards stops: one that has ended keeps how it ended.
+        if (job.status !== "blocked") {
+          this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${job.id} "${job.title}" had already ended, so that changes nothing for it.`);
+          return this.wake(ch, job.agentId);
+        }
         job.status = "stopped";
         job.endedAt = Date.now();
         this.emitJob(ch, job);
@@ -1347,13 +1355,14 @@ export class Team {
         job.report = r.leftRunning
           ? `${text}\n\n_Harmonia closed this job ${Math.round((r.closedAfter ?? 0) / 60_000)} min after this report, because something it started was still running: ${r.leftRunning.join(", ")}. It's stopped now._`
           : text;
-        // What you allowed or denied while it ran: it was started without that, so it may have been refused it again. No new
-        // card then. What you denied holds for the run that follows an Allow too.
+        // What you allowed while it ran, or denied then or before: it may have been refused that again. No new card then.
+        // Allow covers the whole rule, but a rule can be just the tool's name, so a denial only counts for the same request.
+        // What you denied holds for the run that follows an Allow too.
         const more = job.allowedMeanwhile ?? [];
         delete job.allowedMeanwhile;
-        const answered = [...more, ...(job.deniedMeanwhile ?? [])];
-        if (!more.length || stopped) delete job.deniedMeanwhile;
-        const denials = r.denials.filter((d) => !answered.includes(d.rule));
+        const denied = job.denied ?? [];
+        if (!more.length || stopped) delete job.denied;
+        const denials = r.denials.filter((d) => !more.includes(d.rule) && !denied.some((x) => x.rule === d.rule && x.summary === d.summary));
         // Stopped after it had answered, and not in another turn: it was done, only waiting on something it left running.
         // No Allow cards then, either: allowing one would start again a job you've just stopped.
         job.status = stopped ? (r.answered && !cut ? "done" : "stopped") : r.isError || (cut && !wakeFailed) ? "failed" : denials.length ? "blocked" : "done";
@@ -1361,7 +1370,11 @@ export class Team {
         this.emitJob(ch, job);
 
         if (!stopped) for (const d of denials) {
-          if (messages.get(ch.id)?.some((m) => m.meta?.permission?.jobId === job.id && m.meta.permission.rule === d.rule && m.meta.permission.status === "pending")) continue; // its card still waits
+          const waits = messages.get(ch.id)?.some((m) => {
+            const q = m.meta?.permission;
+            return q?.jobId === job.id && q.rule === d.rule && q.summary === d.summary && q.status === "pending";
+          });
+          if (waits) continue;
           this.post(ch, {
             author: job.agentId,
             kind: "permission",

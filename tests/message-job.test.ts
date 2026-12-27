@@ -85,13 +85,14 @@ test("the transcript shows a message that arrived mid-turn, and not Claude Code'
 // says how it behaves: "late…" answers before it reads a message, and what follows is how the message's turn ends (only
 // the first message's: a second one gets a good turn). "wake…" answers, and a background task then wakes it for a turn
 // that fails. "brief limit": the brief's own turn fails; "wake, brief limit": it does, and a wake's turn then works. "denied…" is refused a tool in its first turn, "denied both…"
-// two, "denied three…" those and one more, and "denied second…" only the other one. The file "runs" gets a + when it starts and a - when it ends.
+// two, "denied three…" those and one more, "denied second…" only the other one, and "denied write <file>" a Write. The file "runs" gets a + when it starts and a - when it ends.
 const FAKE = `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeSync } from "node:fs";
 appendFileSync("runs", "+");
 process.on("exit", () => appendFileSync("runs", "-"));
 const said = existsSync("mode") ? readFileSync("mode", "utf8") : "";
-const deny = said.match(/^denied( both| second| three)?(, )?/), mode = said.replace(deny?.[0] ?? "", "");
+const deny = said.match(/^denied( both| second| three| write \\S+)?(, )?/), mode = said.replace(deny?.[0] ?? "", "");
+const file = deny?.[1]?.match(/^ write (.+)/)?.[1];
 const denied = !deny ? [] : deny[1] === " three" ? ["bun test", "git push", "bun lint"] : deny[1] === " both" ? ["bun test", "git push"] : deny[1] ? ["git push"] : ["bun test"];
 const limit = { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit" };
 const out = (o) => writeSync(1, JSON.stringify(o) + "\\n");
@@ -125,7 +126,7 @@ for (let turn = 1; ; turn++) {
     for (let i = 0; i < 5; i++) { await Bun.sleep(100); if (!late) take(); }
     out({ type: "assistant", message: { content: [{ type: "text", text: "answer" }] } });
     out({ type: "result", result: mode.includes("silent") ? "" : "read: " + got.splice(0).join(" + "), total_cost_usd: 0.01, usage: {},
-      permission_denials: turn === 1 ? denied.map((command) => ({ tool_name: "Bash", tool_input: { command } })) : [] });
+      permission_denials: turn === 1 ? (file ? [{ tool_name: "Write", tool_input: { file_path: file } }] : denied.map((command) => ({ tool_name: "Bash", tool_input: { command } }))) : [] });
     if (wake) {
       out({ type: "system", subtype: "init" });
       if (mode.endsWith("crash")) die("it crashed");
@@ -456,7 +457,7 @@ fakeTest("a tool denied while the job runs gets no new card, also not from the r
     // Only for that run: refused it in a later one, it asks again.
     team.startJob(ch, "elliot", { title: "Later", brief: "go on", continue_job: "j2" });
     await until(() => ch.jobs[2].status !== "running");
-    return { first, second, later: ch.jobs[2].status, cards: cards().length, left: [job.deniedMeanwhile, three.deniedMeanwhile] };
+    return { first, second, later: ch.jobs[2].status, cards: cards().length, left: [job.denied, three.denied] };
   `);
   expect(r).toMatchObject({ first: { status: "done", cards: 2 }, second: { status: "done", cards: 5 }, later: "blocked", cards: 6, left: [null, null] });
   expect(r.first.told).toContain('Your job j1 "Work" finished.');
@@ -478,6 +479,71 @@ fakeTest("an answer to a card also settles the job's other cards for the same to
     return { cardsNow, updated, runs: runs(), status: job.status, allowed: job.allowed };
   `);
   expect(r).toEqual({ cardsNow: ["pending", "once", "once"], updated: 2, runs: "+-+-", status: "done", allowed: ["Bash(git push)"] });
+}, 20_000);
+
+fakeTest("a different request for a tool gets its own card, while another one waits or after it was denied", async () => {
+  const refused = (then: string) => twoCards(`
+    const writes = () => cards().map((m) => m.meta.permission).filter((p) => p.tool === "Write").map((p) => p.summary + " " + p.status);
+    mode("denied write /a/secret");
+    decide(0, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    mode("denied write /b/report");
+    decide(1, "once");
+    await until(() => runs() === "+-+-+");
+    ${then}
+  `);
+  const waiting = await refused(`
+    await until(() => job.status !== "running" && runs() === "+-+-+-");
+    const before = writes();
+    mode("");
+    decide(2, "once"); // Allow is for the tool, so it answers both
+    await until(() => job.status !== "running" && runs() === "+-+-+-+-");
+    return { before, after: writes(), status: job.status };
+  `);
+  expect(waiting).toEqual({ before: ["Write: /a/secret pending", "Write: /b/report pending"], after: ["Write: /a/secret once", "Write: /b/report once"], status: "done" });
+  const denied = await refused(`
+    decide(2, "denied");
+    await until(() => job.status !== "running" && runs() === "+-+-+-");
+    return { writes: writes(), status: job.status };
+  `);
+  expect(denied).toEqual({ writes: ["Write: /a/secret denied", "Write: /b/report pending"], status: "blocked" });
+}, 30_000);
+
+fakeTest("a tool denied before another card is allowed gets no new card from that run", async () => {
+  const r = await twoCards(`
+    mode("denied second");
+    decide(1, "denied");
+    const stopped = job.status;
+    decide(0, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    return { stopped, status: job.status, cards: cards().length, left: job.denied };
+  `);
+  expect(r).toEqual({ stopped: "stopped", status: "done", cards: 2 });
+}, 20_000);
+
+fakeTest("denying a card left over on a finished job leaves it finished", async () => {
+  const r = await twoCards(`
+    mode("");
+    decide(0, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    const ended = job.endedAt;
+    decide(1, "denied");
+    return { status: job.status, sameEnd: job.endedAt === ended, told: told(team), more: again() };
+  `);
+  expect(r).toMatchObject({ status: "done", sameEnd: true });
+  expect(r.told).toContain('Alex denied Bash(git push). Job j1 "Work" had already ended');
+  expect(r.told).not.toContain('"Work" stopped');
+  expect(r.more).toContain("Started job j2");
+}, 20_000);
+
+fakeTest("a tool refused again after its card was answered gets a new card", async () => {
+  const r = await twoCards(`
+    mode("denied");
+    decide(0, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    return { status: job.status, cards: cards().map((m) => m.meta.permission.rule + " " + m.meta.permission.status) };
+  `);
+  expect(r).toEqual({ status: "blocked", cards: ["Bash(bun test) once", "Bash(git push) pending", "Bash(bun test) pending"] });
 }, 20_000);
 
 fakeTest("a run that follows several approvals is told about all of them", async () => {

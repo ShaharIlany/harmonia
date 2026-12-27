@@ -46,11 +46,15 @@ own turn. While a job's permission card
 waits for your decision, the job can't be continued either (`continue_job`):
 Allow runs it again by itself. If you allow a second card while the job runs, it
 runs once more with that when the current run ends; if you deny one, it keeps
-running without it, and being refused that tool again in that run, or in the one
-that follows an Allow, brings no new card. A tool never has two cards waiting for
-the same job, and your answer to one settles any other. A session never has two
-runs at once. (Jobs run with `--input-format stream-json`, and Harmonia closes
-their stdin at the answer.)
+running without it. Refused the same request again in that run (or in its next
+one, if you denied it while the job wasn't running), or in the one that follows an
+Allow, it posts no new card. A request also gets no second card while its first
+one waits. The same request means the same card text: a Write to another file gets
+its own card. But Allow and Deny are for the tool (for Bash, that exact command),
+so your answer to one card also settles the job's other cards for that tool.
+Denying a card left over on a job that has already ended doesn't change how it
+ended. A session never has two runs at once. (Jobs run with
+`--input-format stream-json`, and Harmonia closes their stdin at the answer.)
 
 **Job transcript.** The Transcript button on a job card (or in the Sessions panel)
 opens a side panel with what the job's Claude Code session did: its brief, the
