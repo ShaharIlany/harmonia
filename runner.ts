@@ -27,6 +27,11 @@ export type RunResult = {
   firstInput?: number; // input size of the run's first API call: what it carries before it has done anything
   denials: Denial[];
   answered?: boolean; // it gave its answer, even if it was stopped or closed after that
+  /**
+   * It answered, but a later turn (for a message, or a background task that ended) didn't end in a good result: why, and
+   * the ids of the messages it hadn't finished.
+   */
+  cutOff?: { error: string; messages: string[] };
   leftRunning?: string[]; // closed after its answer because of these background tasks, still running
   closedAfter?: number; // with leftRunning: how long after its answer it was closed (ms)
 };
@@ -54,6 +59,7 @@ export type RunOptions = {
    * when the session has read it. Without this, the prompt is all the run ever gets.
    */
   onMessageRead?: (id: string) => void;
+  onPromptRead?: () => void; // with onMessageRead: the session has read the prompt
   /** A chat turn: no agent file and no built-in tools, only the MCP servers in mcpConfig. */
   chat?: { model: string; effort: string; mcpConfig: string; tools?: string[] };
   ephemeral?: boolean; // don't save the session (dry runs)
@@ -292,8 +298,8 @@ export function runAgent(o: RunOptions): Run {
     unread.add(id);
     return true;
   };
+  const first = crypto.randomUUID();
   if (stdin) {
-    const first = crypto.randomUUID();
     send(first, o.prompt);
     unread.delete(first); // the prompt isn't a message to wait for
   }
@@ -307,6 +313,9 @@ export function runAgent(o: RunOptions): Run {
     const stopsAt = new Map<string, number>(); // background task id → when Claude Code stops it (its Bash timeout)
     let linger: Timer | undefined;
     let answered = false; // and not woken since
+    let midTurn = false; // a turn has started, and its result isn't in
+    let turnError: string | undefined; // the last turn's, when it ended in an error
+    let readThisTurn: string[] = []; // messages read since the last good result
     let leftRunning: string[] | undefined;
     let closedAfter = 0;
     let lastText = "";
@@ -333,14 +342,20 @@ export function runAgent(o: RunOptions): Run {
         if (ev.subtype === "background_tasks_changed")
           tasks = (ev.tasks ?? []).map((t: any) => ({ id: String(t.task_id), description: String(t.description || "a background task") }));
         if (ev.subtype === "task_started" && timeouts.has(ev.tool_use_id)) stopsAt.set(String(ev.task_id), Date.now() + timeouts.get(ev.tool_use_id)!);
-        if (answered && (ev.subtype === "init" || ev.type === "assistant")) {
-          // A background task ended and woke it: it's working again.
+        if (answered && (ev.subtype === "init" || ev.type === "assistant" || ev.isReplay)) {
+          // A background task that ended, or a message, woke it: it's working again.
           answered = false;
           clearTimeout(linger);
           o.onAnswered?.(undefined);
         }
+        // A background subagent's own steps, after the answer, aren't another turn of the job.
+        if (ev.subtype === "init" || ev.isReplay || (ev.type === "assistant" && !ev.parent_tool_use_id)) midTurn = true;
         if (ev.type === "user" && ev.isReplay) {
-          if (unread.delete(ev.uuid)) o.onMessageRead?.(ev.uuid);
+          if (ev.uuid === first) o.onPromptRead?.();
+          else if (unread.delete(ev.uuid)) {
+            readThisTurn.push(ev.uuid);
+            o.onMessageRead?.(ev.uuid);
+          }
           continue;
         }
         if (ev.type === "assistant") {
@@ -371,8 +386,11 @@ export function runAgent(o: RunOptions): Run {
         } else if (ev.type === "rate_limit_event") readUsage(ev.rate_limit_info);
         else if (ev.type === "result") {
           final = ev;
+          midTurn = false;
           const text = String(ev.result ?? "").trim();
           if (text && !ev.is_error && !answers.includes(text)) answers.push(text);
+          turnError = ev.is_error ? text || (ev.errors ?? []).join("\n") || String(ev.subtype ?? "error") : undefined;
+          if (!ev.is_error) readThisTurn = [];
           for (const d of ev.permission_denials ?? []) {
             const rule = ruleFor(d.tool_name, d.tool_input);
             denials.set(rule, { tool: d.tool_name, rule, summary: describeTool(d.tool_name, d.tool_input) });
@@ -397,10 +415,11 @@ export function runAgent(o: RunOptions): Run {
     await proc.exited;
     closeInput();
     clearTimeout(linger);
-    if (!final) {
-      const err = (await new Response(proc.stderr).text()).trim();
-      return { text: err || `claude exited with code ${proc.exitCode}`, sessionId, isError: true, denials: [] };
-    }
+    const exitError = async () => (await new Response(proc.stderr).text()).trim() || `claude exited with code ${proc.exitCode}`;
+    if (!final) return { text: await exitError(), sessionId, isError: true, denials: [] };
+    // It ended in the middle of a turn, or with a message still waiting for one.
+    if (midTurn) turnError = await exitError();
+    else if (unread.size) turnError ??= await exitError();
     const u = final.usage ?? {};
     const inputTotal = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
     return {
@@ -417,6 +436,7 @@ export function runAgent(o: RunOptions): Run {
       firstInput,
       denials: [...denials.values()],
       answered: answers.length > 0,
+      ...(answers.length > 0 && turnError !== undefined && { cutOff: { error: turnError, messages: [...readThisTurn, ...unread] } }),
       ...(leftRunning && { leftRunning, closedAfter }),
     };
   })();
@@ -440,6 +460,7 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { 
   const rounds = /stub-slow/.test(o.prompt) ? 30 : 3;
   for (let i = 1; i <= rounds && !stopped(); i++) {
     await Bun.sleep(i === 1 ? 300 : 650);
+    if (i === 1 && !stopped()) o.onPromptRead?.();
     for (const m of stopped() ? [] : inbox.splice(0)) {
       // As Claude Code saves a message that arrives mid-turn.
       put(file, JSON.stringify({ type: "attachment", timestamp: new Date().toISOString(), attachment: { type: "queued_command", commandMode: "prompt", prompt: m.text } }) + "\n");

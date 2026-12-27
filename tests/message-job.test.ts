@@ -1,5 +1,5 @@
 // message_job: a message to a running job. The Team side runs on the stub; the runner side on a fake claude that speaks
-// stream-json the way the real one does (a message is repeated once read, and it exits only when stdin closes).
+// stream-json the way the real one does (a message is repeated once read, and it exits when stdin closes).
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,7 +44,9 @@ test("unknown, other teammates', waiting and stopping jobs, and bad input, get a
   expect(elliot({ job_id: "j99", text: "x" })).toContain("there's no job j99");
   expect(as("leo")({ job_id: "j1", text: "x" })).toContain("Elliot's");
   ch.jobs[0].status = "blocked";
-  expect(elliot({ job_id: "j1", text: "x" })).toContain("permission card");
+  const blocked = elliot({ job_id: "j1", text: "x" });
+  expect(blocked).toContain("permission card. Wait for that");
+  expect(blocked).not.toContain("continue_job"); // it and an allowed card would run the job twice at once
   ch.jobs[0].status = "done";
   expect(elliot({ job_id: "j1", text: " " })).toContain("Nothing was sent");
   expect(elliot({ job_id: "j1", text: "x", approved_actions: ["rm_rf"] })).toContain("Nothing was sent");
@@ -78,53 +80,205 @@ test("the transcript shows a message that arrived mid-turn, and not Claude Code'
   expect((await readTranscript(f)).entries).toMatchObject([{ k: "prompt", text: "use port 5000" }]);
 });
 
-// The fake: works for `steps` × 100 ms, reads messages between steps, answers, and takes a queued message as a new turn.
+// The fake claude: a turn is 5 steps of 100 ms, it reads messages between steps, answers, and takes a queued message as a
+// new turn. It exits as soon as its input closes, so a message still queued then is lost. The file "mode" in its folder
+// says how it behaves: "late…" answers before it reads a message, and what follows is how the message's turn ends.
 const FAKE = `#!${process.execPath}
-const out = (e) => process.stdout.write(JSON.stringify(e) + "\\n");
-const queue = []; let eof = false;
-(async () => { let b = ""; for await (const c of Bun.stdin.stream()) { b += new TextDecoder().decode(c); let n; while ((n = b.indexOf("\\n")) >= 0) { queue.push(JSON.parse(b.slice(0, n))); b = b.slice(n + 1); } } eof = true; })();
+import { existsSync, readFileSync, writeSync } from "node:fs";
+const mode = existsSync("mode") ? readFileSync("mode", "utf8") : "";
+const out = (o) => writeSync(1, JSON.stringify(o) + "\\n");
+const die = (why) => { writeSync(2, why); process.exit(1); };
+const forever = () => new Promise(() => setInterval(() => {}, 1000));
+if (mode === "no session" && process.argv.includes("--resume")) die("No conversation found with session ID: x");
+if (mode === "startup crash") die("could not start");
+if (mode === "silent") await forever();
+const queue = [];
+(async () => { let b = ""; for await (const c of Bun.stdin.stream()) { b += new TextDecoder().decode(c); let n; while ((n = b.indexOf("\\n")) >= 0) { queue.push(JSON.parse(b.slice(0, n))); b = b.slice(n + 1); } } if (mode !== "stays open") process.exit(0); })();
+const next = async () => { while (!queue.length) await Bun.sleep(10); };
 const got = [];
-const take = () => { for (const m of queue.splice(0)) { got.push(m.message.content); out({ ...m, isReplay: true }); } };
-while (!queue.length) await Bun.sleep(10);
-do {
+const take = (n = Infinity) => { for (const m of queue.splice(0, n)) { got.push(m.message.content); out({ ...m, isReplay: true }); } };
+const late = mode.startsWith("late");
+for (let turn = 1; ; turn++) {
+  await next();
   out({ type: "system", subtype: "init" });
-  take();
-  const late = got[0].includes("LATE");
-  for (let i = 0; i < 5; i++) { await Bun.sleep(100); if (!late) take(); }
-  out({ type: "assistant", message: { content: [{ type: "text", text: "answer" }] } });
-  if (got.length > 1 && late) got[0] = "";
-  out({ type: "result", result: "read: " + got.join(" + "), total_cost_usd: 0.01, usage: {} });
-  while (!queue.length && !eof) await Bun.sleep(10);
-} while (queue.length);
+  take(1);
+  if (mode === "deaf") await forever();
+  if (turn === 2 && mode === "late, crash") die("it crashed");
+  if (turn === 2 && mode === "late, hang") await forever();
+  if (turn === 2 && mode === "late, limit") out({ type: "result", subtype: "success", is_error: true, result: "You've hit your session limit" });
+  else {
+    if (late && turn === 1) await next();
+    for (let i = 0; i < 5; i++) { await Bun.sleep(100); if (!late) take(); }
+    out({ type: "assistant", message: { content: [{ type: "text", text: "answer" }] } });
+    out({ type: "result", result: "read: " + got.splice(0).join(" + "), total_cost_usd: 0.01, usage: {} });
+    if (mode === "late, crash unread") die("it crashed");
+  }
+}
 `;
 
-test.skipIf(process.platform === "win32")("the runner closes stdin at the answer, but not while a message is unread", async () => {
-  const bin = join(tmp, "claude");
+/**
+ * Runs `body` in a process of its own, with the fake as claude, and returns what it returns: runner.ts looks claude up
+ * when it loads, and reads the stub setting on each run.
+ */
+const withFake = async (body: string) => {
+  const dir = mkdtempSync(join(tmp, "fake-"));
+  const bin = join(dir, "claude");
   writeFileSync(bin, FAKE);
   chmodSync(bin, 0o755);
-  // runner.ts looks claude up when it loads, and reads the stub setting on each run: a process of its own has neither.
-  const script = join(tmp, "run.ts");
+  const script = join(dir, "run.ts");
   writeFileSync(script, `
-    import { runAgent } from ${JSON.stringify(join(import.meta.dir, "..", "runner.ts"))};
-    const go = async (prompt, message, messages = true) => {
-      const read = [];
-      let answered = 0;
-      const run = runAgent({ agentId: "elliot", cwd: ${JSON.stringify(tmp)}, prompt, sessionId: crypto.randomUUID(), resume: false, title: "t", allowedTools: [],
-        systemPrompt: "", onActivity() {}, onAnswered: () => answered++, ...(messages && { onMessageRead: (id) => read.push(id) }) });
-      let sent;
-      if (message) { await Bun.sleep(350); sent = run.send("m1", message); }
-      const r = await run.done;
-      return { text: r.text, read, sent, answered, after: run.send("m2", "late") };
+    import { writeFileSync } from "node:fs";
+    const dir = ${JSON.stringify(dir)};
+    const load = (f) => import(${JSON.stringify(join(import.meta.dir, ".."))} + "/" + f);
+    const mode = (m) => writeFileSync(dir + "/mode", m);
+    const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await Bun.sleep(50); if (!ok()) throw new Error("timed out: " + ok); };
+    const { Team } = await load("team.ts");
+    const { createChannel } = await load("store.ts");
+    const { runAgent } = await load("runner.ts");
+    const newTeam = () => Object.assign(new Team(() => {}, "http://127.0.0.1:0"), { wake() {} });
+    const ch = createChannel("fake", dir);
+    const tell = (team, input, tool = "message_job") => {
+      team.turns.set("t", { channelId: ch.id, agentId: "elliot", tools: team.chatTools(ch, "elliot") });
+      return team.turnTool("t", tool, input).text;
     };
-    console.log(JSON.stringify([await go("brief"), await go("brief", "MSG"), await go("LATE", "MSG")]));
+    const told = (team) => (team.events.get(ch.id + ":elliot") ?? []).join("\\n");
+    const result = await (async () => { ${body} })();
+    console.log(JSON.stringify(result));
+    process.exit(0);
   `);
-  const env: Record<string, string | undefined> = { ...process.env, PATH: `${tmp}:${process.env.PATH}`, HARMONIA_DATA: tmp };
-  writeFileSync(join(tmp, "settings.json"), JSON.stringify({ protectedGuard: false })); // no sandbox inside a sandbox
+  const env: Record<string, string | undefined> = { ...process.env, PATH: `${dir}:${process.env.PATH}`, HARMONIA_DATA: dir };
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ protectedGuard: false })); // no sandbox inside a sandbox
   delete env.HARMONIA_STUB;
-  const p = Bun.spawn([process.execPath, script], { env, cwd: tmp, stdout: "pipe", stderr: "inherit" });
-  const [plain, mid, late] = JSON.parse((await new Response(p.stdout).text()).trim().split("\n").pop()!);
-  expect(plain).toMatchObject({ text: "read: brief", read: [], answered: 1, after: false });
-  expect(mid).toMatchObject({ text: "read: brief + MSG", read: ["m1"], sent: true, answered: 1, after: false });
+  const p = Bun.spawn([process.execPath, script], { env, cwd: dir, stdout: "pipe", stderr: "inherit" });
+  return JSON.parse((await new Response(p.stdout).text()).trim().split("\n").pop()!);
+};
+const fakeTest = test.skipIf(process.platform === "win32");
+
+fakeTest("the runner closes stdin at the answer, but not while a message is unread", async () => {
+  const [plain, mid, late] = await withFake(`
+    const go = async (m, message) => {
+      mode(m);
+      const read = [];
+      let answered = 0, started;
+      const prompt = new Promise((r) => (started = r));
+      const run = runAgent({ agentId: "elliot", cwd: dir, prompt: "brief", sessionId: crypto.randomUUID(), resume: false, title: "t", allowedTools: [],
+        systemPrompt: "", onActivity() {}, onAnswered: () => answered++, onPromptRead: started, onMessageRead: (id) => read.push(id) });
+      await prompt;
+      const sent = message && run.send("m1", message);
+      const r = await run.done;
+      return { text: r.text, cutOff: r.cutOff, read, sent, answered, after: run.send("m2", "late") };
+    };
+    return [await go(""), await go("", "MSG"), await go("late", "MSG")];
+  `);
+  expect(plain).toEqual({ text: "read: brief", read: [], answered: 1, after: false });
+  expect(mid).toEqual({ text: "read: brief + MSG", read: ["m1"], sent: true, answered: 1, after: false });
   // It answered before reading the message: that answer stands, and the message gets a turn of its own.
-  expect(late).toMatchObject({ text: "read: LATE\n\nread:  + MSG", read: ["m1"], sent: true, after: false });
+  expect(late).toMatchObject({ text: "read: brief\n\nread: MSG", read: ["m1"], sent: true, after: false });
+  expect(late.cutOff).toBeUndefined();
+}, 20_000);
+
+/** A job that answers, and then the turn for its message ends as `mode` says. */
+const cutOff = (mode: string, stop = false) => withFake(`
+  mode(${JSON.stringify(mode)});
+  const team = newTeam();
+  team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+  const job = ch.jobs[0];
+  tell(team, { job_id: "j1", text: "use port 5000" });
+  if (${stop}) { await until(() => job.messages[0].read); tell(team, { job_id: "j1" }, "stop_job"); }
+  await until(() => job.status !== "running");
+  return { status: job.status, report: job.report, read: job.messages[0].read, told: told(team) };
+`);
+
+for (const [mode, error, read] of [
+  ["late, crash", "it crashed", true],
+  ["late, crash unread", "it crashed", undefined],
+  ["late, limit", "You've hit your session limit", true],
+] as const)
+  fakeTest(`a job whose message's turn fails after the answer is failed, and says why (${mode})`, async () => {
+    const r = await cutOff(mode);
+    expect(r.status).toBe("failed");
+    expect(r.read).toBe(read);
+    for (const text of [r.report, r.told]) {
+      expect(text).toContain("the brief"); // the answer it gave
+      expect(text).toContain(`The error: ${error}`);
+      expect(text).toContain('before it finished with this message: "use port 5000"');
+    }
+    expect(r.told).toContain('Your job j1 "Work" failed.');
+  }, 20_000);
+
+fakeTest("a job stopped in its message's turn, after the answer, is stopped, and its teammate is told", async () => {
+  const r = await cutOff("late, hang", true);
+  expect(r.status).toBe("stopped");
+  expect(r.report).toContain("the brief");
+  expect(r.report).toContain('the job was stopped before it finished with this message: "use port 5000"');
+  expect(r.told).toContain('Your job j1 "Work" was stopped.');
+}, 20_000);
+
+fakeTest("a job stopped after its answer, with nothing more to do, is still done", async () => {
+  const r = await withFake(`
+    mode("stays open");
+    const team = newTeam();
+    team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+    const job = ch.jobs[0];
+    await until(() => /^done/.test(job.activity ?? ""));
+    tell(team, { job_id: "j1" }, "stop_job");
+    await until(() => job.status !== "running");
+    return { status: job.status, report: job.report };
+  `);
+  expect(r.status).toBe("done");
+  expect(r.report).not.toContain("Not finished");
+}, 20_000);
+
+/** A job with a message it hasn't read when Harmonia restarts; `then` goes on from there, with `restart` for each one. */
+const restarted = (then: string) => withFake(`
+  let team = newTeam();
+  const restart = async (m) => {
+    const runs = [...team.jobRuns.values()].map((r) => r.done);
+    team.closeForRestart();
+    await Promise.all(runs);
+    job.status = "stopped"; // as store.ts does when it loads
+    mode(m);
+    team = newTeam();
+    team.resumeAfterRestart();
+  };
+  mode("deaf");
+  team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+  const job = ch.jobs[0], message = () => job.messages[0];
+  tell(team, { job_id: "j1", text: "use port 5000", approved_actions: ["push"] });
+  ${then}
+`);
+
+fakeTest("a second restart, before the resumed job has read its message, doesn't lose it", async () => {
+  const r = await restarted(`
+    await restart("silent");
+    await Bun.sleep(300);
+    const between = message().read ?? false;
+    await restart("");
+    await until(() => job.status !== "running");
+    return { between, read: message().read, status: job.status, report: job.report };
+  `);
+  expect(r).toMatchObject({ between: false, read: true, status: "done" });
+  expect(r.report).toContain("use port 5000");
+  expect(r.report).toContain("Approved by Alex since your brief: push");
+}, 20_000);
+
+fakeTest("a resumed job that crashes at startup leaves its message unread, and its teammate is told", async () => {
+  const r = await restarted(`
+    await restart("startup crash");
+    await until(() => job.status !== "running");
+    return { read: message().read ?? false, status: job.status, told: told(team) };
+  `);
+  expect(r).toMatchObject({ read: false, status: "failed" });
+  expect(r.told).toContain('ended before it read your message: "use port 5000"');
+}, 20_000);
+
+fakeTest("a resumed job that starts over from its brief reads its message there", async () => {
+  const r = await restarted(`
+    await restart("no session");
+    await until(() => job.status !== "running");
+    return { read: message().read, status: job.status, report: job.report };
+  `);
+  expect(r).toMatchObject({ read: true, status: "done" });
+  expect(r.report).toContain("the brief");
+  expect(r.report).toContain("use port 5000");
 }, 20_000);

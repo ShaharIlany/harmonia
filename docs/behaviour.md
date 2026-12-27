@@ -36,8 +36,12 @@ first. The message shows on the job card ("not read yet" until the job has it)
 and in the transcript. It approves nothing by itself: a new yes from you goes in
 the tool's `approved_actions`, as when starting a job, and shows on the card. A
 job that has given its answer, ended or been stopped takes no messages: the
-teammate is told it wasn't delivered and continues the job instead. If a job
-ends before reading one, the teammate is told that too. (Jobs run with
+teammate is told it wasn't delivered and continues the job instead (or, if the
+job waits on a permission card, waits for your decision). If a job
+ends before reading one, the teammate is told that too. A message that arrives
+while the job writes its answer gets a turn of its own; if that turn fails or is
+stopped, so is the job, and the report has the answer, the error and the
+unfinished message. (Jobs run with
 `--input-format stream-json`, and Harmonia closes their stdin at the answer.)
 
 **Job transcript.** The Transcript button on a job card (or in the Sessions panel)
@@ -213,7 +217,8 @@ Jobs and memories stay.
   report says so. A background command that ends sooner wakes the job for
   another turn, and that answer adds to the report. The job rules tell
   teammates never to end a turn to wait for something, since a turn's end is
-  the job's report. Stopping a job that has already answered counts as done: the
+  the job's report. Stopping a job that has already answered counts as done
+  (unless it was back at work on another turn: then it's stopped): the
   teammate gets the report, and no Allow cards are posted, since allowing one
   would start the stopped job again. The job rules (job-rules.md) also tell
   teammates to stop what they started before they report.
