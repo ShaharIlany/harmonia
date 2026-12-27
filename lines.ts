@@ -113,6 +113,22 @@ export function keepLanguage(all: Message[], voiced: Message): string {
   return `${USER_NAME}'s voice message was in ${languageName(spoken)}, but keep writing in the language this ${root ? "thread" : "conversation"} started in, the language of its first message: "${opening}".`;
 }
 
+/**
+ * What a permission card's Allow buttons cover, when that's more than the request it shows: any rule that is just the
+ * tool's name (Bash's is the exact command). "Once" is kept when the job is continued (startJob copies `allowed`), and
+ * "always" is for every teammate's jobs in the channel.
+ */
+export function allowCovers(tool: string, rule: string, ch: Channel): string | undefined {
+  if (rule !== tool) return;
+  const name = tool.replace(/^mcp__.*?__/, "");
+  const what = /^(Write|Edit|MultiEdit)$/.test(name)
+    ? "write to any file"
+    : /(^|_)(send_(\w+_)?(message|mail|email|draft)|forward_mail|reply_(\w+_)?message)$/i.test(name)
+      ? "send to anyone"
+      : `use ${name} for anything`;
+  return `Allow once: this job may ${what}, also when it's continued. Always: so may every job in ${ch.dm ? "this DM" : "this channel"}, from now on.`;
+}
+
 /** What a reply quotes from a message: its text, what the card is, or the files it carries. */
 export function replyText(m: Message): string {
   if (m.kind === "job") return m.text;

@@ -51,6 +51,7 @@ export type Message = {
       tool: string;
       rule: string;
       summary: string;
+      covers?: string; // what the Allow buttons cover beyond this request (allowCovers), for the card to say
       status: "pending" | "once" | "always" | "denied";
     };
   };

@@ -17,7 +17,7 @@ import { sandboxActive } from "./sandbox";
 import { parseTask } from "./tasks";
 import { defaultPermissionMode, permissionModeOf } from "./permission-mode";
 import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief, composeJobMessage, fill, jobPrompt, jobTitle, roster } from "./prompts";
-import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
+import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, allowCovers, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
 import { statusPrompt } from "./status-prompt";
 import {
@@ -444,7 +444,7 @@ export class Team {
       const live = this.runningOnSession(ch, job);
       if (decision === "denied") {
         const run = live ?? job;
-        run.denied = [...(run.denied ?? []), { rule: p.rule, summary: p.summary }]; // until its run, or its next one, ends
+        run.denied = [...(run.denied ?? []), ...same.map((m) => m.meta!.permission!).map(({ rule, summary }) => ({ rule, summary }))]; // until its run, or its next one, ends
         saveChannels();
       }
       if (live) {
@@ -1379,7 +1379,7 @@ export class Team {
             author: job.agentId,
             kind: "permission",
             text: "",
-            meta: { permission: { agentId: job.agentId, jobId: job.id, tool: d.tool, rule: d.rule, summary: d.summary, status: "pending" } },
+            meta: { permission: { agentId: job.agentId, jobId: job.id, tool: d.tool, rule: d.rule, summary: d.summary, covers: allowCovers(d.tool, d.rule, ch), status: "pending" } },
           });
         }
         const missed = (job.messages ?? []).filter((m) => !m.read);

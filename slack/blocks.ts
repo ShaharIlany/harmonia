@@ -75,7 +75,7 @@ export function card(m: Message, ch: Channel): { text: string; blocks: unknown[]
   }
   const p = m.kind === "permission" ? m.meta?.permission : undefined;
   if (p) {
-    const text = `:closed_lock_with_key: *${name}*${p.jobId ? `'s job ${escapeSlack(p.jobId)}` : ""} wants to use ${escapeSlack(p.tool)}\n\`${escapeSlack(p.summary)}\``;
+    const text = `:closed_lock_with_key: *${name}*${p.jobId ? `'s job ${escapeSlack(p.jobId)}` : ""} wants to use ${escapeSlack(p.tool)}\n\`${escapeSlack(p.summary)}\`${p.covers && p.status === "pending" ? `\n${escapeSlack(p.covers)}` : ""}`;
     const done = { pending: undefined, once: ":white_check_mark: Allowed once", always: `:white_check_mark: Allowed in #${escapeSlack(ch.name)}`, denied: ":no_entry_sign: Denied" }[p.status];
     return decided(text, done, [
       button("Allow once", "harmonia:perm:once", value, "primary"),

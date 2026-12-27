@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const { Team } = await import("../team");
-const { createChannel } = await import("../store");
+const { createChannel, messages } = await import("../store");
+const { allowCovers } = await import("../lines");
+const { card: slackCard } = await import("../slack/blocks");
 const { composeJobMessage } = await import("../prompts");
 const { readTranscript } = await import("../transcript");
 
@@ -584,6 +586,38 @@ fakeTest("the brief's own turn failing is reported, even if a background task's 
   expect(r.report).toContain("You've hit your session limit");
   expect(r.report).toContain("the wake's answer");
 }, 20_000);
+
+test("denying one of two cards for a tool counts for both, and the cards say what Allow covers", async () => {
+  const c = createChannel("two-writes", tmp);
+  const cards = () => messages.get(c.id)!.filter((m) => m.meta?.permission);
+  const statuses = () => cards().map((m) => m.meta!.permission!.status);
+  team.startJob(c, "elliot", { title: "Writes", brief: "[x] stub-permission: Write /a; Write /b; Bash ls" });
+  const job = c.jobs[0];
+  await until(() => job.status === "blocked");
+  const any = "Allow once: this job may write to any file, also when it's continued. Always: so may every job in this channel, from now on.";
+  expect(cards().map((m) => [m.meta!.permission!.summary, m.meta!.permission!.covers])).toEqual([["Write: /a", any], ["Write: /b", any], ["Bash: ls", undefined]]);
+  const slack = () => slackCard(cards()[0], c)!.text;
+  expect(slack()).toEndWith("\n" + any);
+  team.decide(c, cards()[0].id, "denied");
+  expect(slack()).not.toContain("Allow once");
+  expect(statuses()).toEqual(["denied", "denied", "pending"]);
+  team.decide(c, cards()[2].id, "once"); // the run is refused both files again
+  await until(() => job.status !== "running");
+  expect(job.report).toContain("refused Write: /a, Write: /b.");
+  expect(statuses()).toEqual(["denied", "denied", "once"]);
+  expect(job.status).toBe("done");
+}, 15_000);
+
+test("what Allow covers, by kind of tool", () => {
+  const covers = (tool: string, rule = tool, dm = false) => allowCovers(tool, rule, { dm } as any);
+  expect(covers("Bash", "Bash(ls)")).toBeUndefined();
+  expect(covers("Edit")).toContain("this job may write to any file,");
+  for (const t of ["mcp__claude_ai_Microsoft_365__outlook_send_mail", "outlook_send_draft", "outlook_forward_mail", "teams_reply_channel_message", "clickup_send_chat_message", "send_email", "send_message"])
+    expect(covers(t)).toContain("this job may send to anyone,");
+  for (const t of ["mcp__x__clickup_delete_task", "outlook_create_reply_draft", "send_feedback", "NotebookEdit", "Bash"])
+    expect(covers(t)).toContain(`this job may use ${t.replace("mcp__x__", "")} for anything,`);
+  expect(covers("Write", "Write", true)).toContain("every job in this DM");
+});
 
 test("a session with a running job takes no second one", () => {
   const c = createChannel("busy-session", tmp);

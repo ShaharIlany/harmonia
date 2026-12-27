@@ -103,7 +103,8 @@ connected and paired.
 - **Requests with buttons:** when a teammate asks for a tool it doesn't have
   (a connector, through `request_tool`), its message in Slack has
   **Approve** / **Deny**; a permission card has **Allow once** / **Always in
-  #channel** / **Deny**. Only your clicks count (anyone else gets a note only
+  #channel** / **Deny**, and says when Allow covers more than the request it
+  shows. Only your clicks count (anyone else gets a note only
   they see). Decide in Slack or in the app: the Slack message then says what
   you chose, without the buttons.
 - **Only you wake the teammates.** Other people's messages in a linked

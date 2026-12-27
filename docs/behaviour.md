@@ -51,7 +51,11 @@ one, if you denied it while the job wasn't running), or in the one that follows 
 Allow, it posts no new card. A request also gets no second card while its first
 one waits. The same request means the same card text: a Write to another file gets
 its own card. But Allow and Deny are for the tool (for Bash, that exact command),
-so your answer to one card also settles the job's other cards for that tool.
+so your answer to one card also settles the job's other cards for that tool, and
+a denial counts for all of those. The card says so when Allow covers more than the
+request it shows, for example "Allow once: this job may write to any file, also
+when it's continued. Always: so may every job in this channel, from now on." A
+Bash card has no such line: both buttons are for that command.
 Denying a card left over on a job that has already ended doesn't change how it
 ended. A session never has two runs at once. (Jobs run with
 `--input-format stream-json`, and Harmonia closes their stdin at the answer.)

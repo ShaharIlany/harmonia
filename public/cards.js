@@ -27,6 +27,7 @@
         <div class="hd"><span class="ic">${ic("shield")}</span><div><div class="ttl">${esc(name)}${p.jobId ? `'s job ${esc(p.jobId)}` : ""} needs your OK</div>
           <div class="desc">It wants to use ${esc(p.tool)}</div></div></div>
         <div class="cmd">${p.tool === "Bash" ? `<span class="pr">$</span>` : ""}<span>${esc(command)}</span></div>
+        ${p.covers ? `<div class="perm-reason">${esc(p.covers)}</div>` : ""}
         <div class="ft">
           <button class="btn default sm" data-perm="once" data-mid="${m.id}">${ic("check", "sm")}Allow once</button>
           <button class="btn outline sm" data-perm="always" data-mid="${m.id}" title="Allow ${esc(p.rule)} for the rest of this ${where}">Always in this ${where}</button>
