@@ -58,12 +58,24 @@ export const jobTitle =(ch: Channel, agentId: string, title: string) => `[${name
 export const APPROVALS = ["commit", "push", "open_pr", "deploy", "send_message", "none"];
 const APPROVAL_WORDS: Record<string, string> = { commit: "commit", push: "push", open_pr: "open a PR", deploy: "deploy", send_message: "send messages" };
 
+const approvalWords = (actions: string[]) => actions.filter((a) => a !== "none").map((a) => APPROVAL_WORDS[a] ?? a);
+
+/** A message_job message as the job reads it. Claude Code presents it as the user's own words, so it says whose it is. */
+export function composeJobMessage(agentId: string, m: { text: string; approved?: string[] }): string {
+  const yes = approvalWords(m.approved ?? []);
+  return (
+    `[From ${nameOf(agentId)}'s chat side, not ${USER_NAME}] ${m.text}\n\n` +
+    (yes.length ? `Approved by ${USER_NAME} since your brief: ${yes.join(", ")}. Nothing else new is approved.` : `This message approves nothing new: your brief's approvals still hold.`) +
+    " Take it into account and carry on with the job."
+  );
+}
+
 /** The text a job is given and its card shows: the brief, what done looks like, and what the user approved. */
 export function composeBrief(input: { brief: string; done_when?: string; approved_actions?: string[] }): string {
   let text = input.brief.trim();
   if (input.done_when?.trim()) text += `\n\nDone when: ${input.done_when.trim()}`;
   if (input.approved_actions) {
-    const yes = input.approved_actions.filter((a) => a !== "none").map((a) => APPROVAL_WORDS[a] ?? a);
+    const yes = approvalWords(input.approved_actions);
     text += yes.length ? `\n\nApproved by ${USER_NAME}: ${yes.join(", ")}` : `\n\nApproved by ${USER_NAME}: nothing. Draft, don't send, commit, push or deploy.`;
   }
   return text;

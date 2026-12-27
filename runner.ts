@@ -49,6 +49,11 @@ export type RunOptions = {
    * another turn.
    */
   onAnswered?: (leftRunning: string[] | undefined, closesAt?: number) => void;
+  /**
+   * Keeps stdin open until the run's answer, so Run.send can add messages while it works; called with a message's id
+   * when the session has read it. Without this, the prompt is all the run ever gets.
+   */
+  onMessageRead?: (id: string) => void;
   /** A chat turn: no agent file and no built-in tools, only the MCP servers in mcpConfig. */
   chat?: { model: string; effort: string; mcpConfig: string; tools?: string[] };
   ephemeral?: boolean; // don't save the session (dry runs)
@@ -71,12 +76,13 @@ export const overrideArgs = (model?: string, effort?: string) => [...(model ? ["
 
 /** File edits always go through a job, so every change has a card and its own session. */
 export const NO_CHAT_TOOLS = ["Edit", "Write", "NotebookEdit"];
-export const JOB_TOOLS = ["mcp__team__start_job", "mcp__team__check_jobs", "mcp__team__read_job", "mcp__team__stop_job", "mcp__team__request_tool"];
+export const JOB_TOOLS = ["mcp__team__start_job", "mcp__team__check_jobs", "mcp__team__read_job", "mcp__team__message_job", "mcp__team__stop_job", "mcp__team__request_tool"];
 
 /** The chat side's tools: the agent's allowlist without file edits, plus the job tools. Undefined = every tool. */
 export const chatToolsFor = (allowlist: string[]) =>
   allowlist.length ? [...allowlist.filter((t) => !NO_CHAT_TOOLS.includes(t)), ...JOB_TOOLS] : undefined;
-export type Run = { done: Promise<RunResult>; stop: () => void };
+/** `send`: gives a working run (one with onMessageRead) a message, under a UUID. False when it no longer takes any. */
+export type Run = { done: Promise<RunResult>; stop: () => void; send: (id: string, text: string) => boolean };
 
 /**
  * The Claude Code program. npm on Windows puts a claude.cmd shim on the PATH, and Bun won't pass a .cmd the characters
@@ -244,6 +250,8 @@ export function runAgent(o: RunOptions): Run {
     "-p",
     ...mode,
     "--output-format", "stream-json",
+    // Claude Code hands a message to the session after the tool call it's in, and repeats it in its output once it's read.
+    ...(o.onMessageRead ? ["--input-format", "stream-json", "--replay-user-messages"] : []),
     "--verbose",
     "--permission-mode", o.permissionMode ?? "bypassPermissions",
     "--name", o.title,
@@ -260,10 +268,35 @@ export function runAgent(o: RunOptions): Run {
   const proc = Bun.spawn(guarded([CLAUDE, ...args], o.cwd), {
     cwd: o.cwd,
     env,
-    stdin: new TextEncoder().encode(o.prompt),
+    stdin: o.onMessageRead ? "pipe" : new TextEncoder().encode(o.prompt),
     stdout: "pipe",
     stderr: "pipe",
   });
+  const stdin = typeof proc.stdin === "object" ? proc.stdin : undefined;
+  const unread = new Set<string>(); // messages sent and not read yet
+  let open = !!stdin;
+  const closeInput = () => {
+    if (!open) return;
+    open = false;
+    // It may have exited already, and then there's nothing to close.
+    void (async () => stdin!.end())().catch(() => {});
+  };
+  const send = (id: string, text: string) => {
+    if (!open || proc.exitCode !== null || proc.signalCode !== null) return false;
+    try {
+      stdin!.write(JSON.stringify({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid: id }) + "\n");
+      void Promise.resolve(stdin!.flush()).catch(() => {}); // it died meanwhile: the message stays unread, and the run ends
+    } catch {
+      return false;
+    }
+    unread.add(id);
+    return true;
+  };
+  if (stdin) {
+    const first = crypto.randomUUID();
+    send(first, o.prompt);
+    unread.delete(first); // the prompt isn't a message to wait for
+  }
 
   const done = (async (): Promise<RunResult> => {
     let final: any;
@@ -306,6 +339,10 @@ export function runAgent(o: RunOptions): Run {
           clearTimeout(linger);
           o.onAnswered?.(undefined);
         }
+        if (ev.type === "user" && ev.isReplay) {
+          if (unread.delete(ev.uuid)) o.onMessageRead?.(ev.uuid);
+          continue;
+        }
         if (ev.type === "assistant") {
           const u = ev.message?.usage;
           if (!ev.parent_tool_use_id && ev.message?.model && ev.message.model !== "<synthetic>") model ??= ev.message.model;
@@ -340,6 +377,9 @@ export function runAgent(o: RunOptions): Run {
             const rule = ruleFor(d.tool_name, d.tool_input);
             denials.set(rule, { tool: d.tool_name, rule, summary: describeTool(d.tool_name, d.tool_input) });
           }
+          // Claude Code exits only once stdin is closed. A message it hasn't read yet starts another turn right after this
+          // answer, so then it stays open for that turn (the timer below still ends it if none comes).
+          if (!unread.size) closeInput();
           // Done. If what it left running keeps the process open, close it after a while: the answer is in.
           answered = true;
           clearTimeout(linger);
@@ -350,11 +390,12 @@ export function runAgent(o: RunOptions): Run {
             closedAfter = wait;
             stopTree(proc);
           }, wait);
-          o.onAnswered?.(running, Date.now() + wait);
+          if (!unread.size) o.onAnswered?.(running, Date.now() + wait);
         }
       }
     }
     await proc.exited;
+    closeInput();
     clearTimeout(linger);
     if (!final) {
       const err = (await new Response(proc.stderr).text()).trim();
@@ -380,14 +421,14 @@ export function runAgent(o: RunOptions): Run {
     };
   })();
 
-  return { done, stop: () => stopTree(proc) };
+  return { done, send, stop: () => stopTree(proc) };
 }
 
 /**
  * A stub job's session file, in Claude Code's format and place (under the stub's own projects folder), a step at a time,
  * so the transcript panel has something to follow. "stub-slow" in the brief makes it 30 steps, about 20 seconds.
  */
-async function writeStubSession(o: RunOptions, stopped: () => boolean) {
+async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { id: string; text: string }[]) {
   const dir = join(STUB_PROJECTS, projectSlug(o.cwd));
   const file = join(dir, `${o.sessionId}.jsonl`);
   const subs = join(dir, o.sessionId, "subagents");
@@ -399,6 +440,11 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean) {
   const rounds = /stub-slow/.test(o.prompt) ? 30 : 3;
   for (let i = 1; i <= rounds && !stopped(); i++) {
     await Bun.sleep(i === 1 ? 300 : 650);
+    for (const m of stopped() ? [] : inbox.splice(0)) {
+      // As Claude Code saves a message that arrives mid-turn.
+      put(file, JSON.stringify({ type: "attachment", timestamp: new Date().toISOString(), attachment: { type: "queued_command", commandMode: "prompt", prompt: m.text } }) + "\n");
+      o.onMessageRead?.(m.id);
+    }
     put(file, line("assistant", [{ type: "text", text: `step ${i}: looking at **README.md** and running a command.` }]));
     put(file, line("assistant", [{ type: "tool_use", id: `toolu_${i}`, name: "Bash", input: { command: `git log -n ${i}` } }]));
     await Bun.sleep(250);
@@ -420,13 +466,16 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean) {
 /** HARMONIA_STUB=1: canned replies, for trying the UI without spending a run. */
 function stubRun(o: RunOptions): Run {
   let stopped = false;
+  let working = !!o.onMessageRead;
+  const inbox: { id: string; text: string }[] = [];
   const lastLine = o.prompt.trim().split("\n").filter((l) => l.startsWith("[")).pop() ?? "";
   const done = (async (): Promise<RunResult> => {
     // "stub-slow": a hold-on line, then a tool call, then 4 s of work, so the line shows.
     if (/stub-slow/.test(lastLine)) (o.onText?.("checking"), o.onTool?.("Bash", { command: "git log" }), await Bun.sleep(4000));
     o.onActivity("Read: README.md");
-    if (!o.chat && !o.mode && !o.ephemeral) await writeStubSession(o, () => stopped);
+    if (!o.chat && !o.mode && !o.ephemeral) await writeStubSession(o, () => stopped, inbox);
     else await Bun.sleep(900);
+    working = false;
     o.onActivity("Bash: git status");
     await Bun.sleep(900);
     const base = { sessionId: o.sessionId, isError: false, cost: 0.004, tokens: 21000, inputTotal: 20800, cacheRead: o.resume ? 20000 : 0, context: 21000 };
@@ -456,5 +505,5 @@ function stubRun(o: RunOptions): Run {
       return { ...base, text: `Two ways to do it:\n\n| Option | Cost | Risk |\n|---|---|---|\n| A. Re-encode on upload | low | low |\n| B. Strip scripts | medium | breaks signed docs |\n\nI'd go with **A**. @${USER_NAME}, OK to hand it to @Elliot?`, denials: [] };
     return { ...base, text: `(stub) Got it, ${o.agentId} here. I read: \`${lastLine.slice(0, 60)}\``, denials: [] };
   })();
-  return { done, stop: () => (stopped = true) };
+  return { done, stop: () => (stopped = true), send: (id, text) => working && !stopped && !!inbox.push({ id, text }) };
 }

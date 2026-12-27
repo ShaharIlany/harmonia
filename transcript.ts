@@ -111,6 +111,10 @@ function resultText(c: unknown): string {
 
 /** What one line of the file shows. Anything it doesn't know is skipped: the format is Claude Code's, and it grows. */
 function entriesOf(line: any, sub: boolean): Entry[] {
+  // A message that reached the session while it worked (message_job) is kept as an attachment, not a user turn.
+  const queued = line?.type === "attachment" && line.attachment?.type === "queued_command" && line.attachment.commandMode === "prompt" ? line.attachment.prompt : undefined;
+  if (typeof queued === "string" && queued.trim() && (sub || !line.isSidechain))
+    return [{ k: "prompt", text: clip(clean(queued), CLIP.text), ts: typeof line.timestamp === "string" ? line.timestamp : undefined }];
   if (line?.type !== "user" && line?.type !== "assistant") return [];
   // A subagent's steps show under its own tool call, from its own file. Older files keep them in this one: skip those.
   if (!sub && (line.isSidechain || line.parent_tool_use_id)) return [];

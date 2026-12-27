@@ -458,6 +458,8 @@ details.report summary { list-style: none; cursor: pointer; display: inline-flex
 details.report summary::-webkit-details-marker { display: none; }
 details.report summary > svg:first-child { transition: transform .15s; }
 details.report[open] summary > svg:first-child { transform: rotate(90deg); }
+.job-msg summary { max-width: 100%; white-space: nowrap; }
+.job-msg .sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--muted-foreground); }
 details.report .md { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: var(--muted); font-size: 13.5px; line-height: 1.55; max-height: 360px; overflow-y: auto; }
 .tone-run { --t: var(--info); } .tone-ok { --t: var(--success-text); } .tone-bad { --t: var(--destructive); } .tone-warn { --t: var(--warning-text); } .tone-off { --t: var(--muted-foreground); }
 

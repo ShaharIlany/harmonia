@@ -60,6 +60,9 @@ export type Message = {
 export type SlackRef = { channel: string; ts: string; thread?: string };
 
 /** A job: a Claude Code session a teammate started for real work. Chat-mode runs from before 2026-11-17 are kind "chat". */
+/** `approved`: what the user has said yes to since the brief. `read`: the job has it. */
+export type JobMessage = { id: string; at: number; text: string; approved?: string[]; read?: boolean };
+
 export type Job = {
   id: string;
   kind: "job" | "chat";
@@ -74,6 +77,7 @@ export type Job = {
   lastText?: string; // the job's latest narration, for its status updates
   cost: number;
   report?: string;
+  messages?: JobMessage[]; // what its chat side sent it while it ran (message_job)
   allowed: string[]; // permission rules granted to this job
   feedback?: boolean; // a feedback job: the teammate amending its own rules (its title quotes the feedback)
   size?: "small"; // older jobs: ran at Sonnet and medium effort (SMALL_JOB); kept when continued
