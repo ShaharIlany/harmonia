@@ -185,15 +185,25 @@ export async function probeUsage(cwd: string) {
 const short = (s: string, n = 80) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
 /** One line about what a tool call is doing, for the "is working…" bar. */
-export function describeTool(name: string, input: Record<string, any> = {}): string {
+export function describeTool(name: string, input: Record<string, any> = {}, max?: number): string {
   const tool = name.replace(/^mcp__.*?__/, "");
   const detail = input.command ?? input.file_path ?? input.pattern ?? input.url ?? input.query ?? input.description ?? "";
-  return detail ? `${tool}: ${short(String(detail).replace(/\s+/g, " "))}` : tool;
+  return detail ? `${tool}: ${short(String(detail).replace(/\s+/g, " "), max)}` : tool;
 }
 
 /** The --allowedTools rule that would let this exact call through. */
 function ruleFor(tool: string, input: Record<string, any> = {}): string {
   return tool === "Bash" && input.command ? `Bash(${input.command})` : tool;
+}
+
+/**
+ * Adds a refused call to a run's list: once per rule and summary, which is what team.ts tells requests apart by. Only
+ * the summary has a Write's file, so it's cut later than usual: two long paths can differ just at the end.
+ */
+function addDenial(denials: Map<string, Denial>, tool: string, input: Record<string, any> = {}) {
+  const rule = ruleFor(tool, input);
+  const summary = describeTool(tool, input, rule === tool ? 500 : undefined);
+  denials.set(`${rule}\n${summary}`, { tool, rule, summary });
 }
 
 /**
@@ -402,10 +412,7 @@ export function runAgent(o: RunOptions): Run {
             failed.messages.push(...readThisTurn);
           }
           readThisTurn = [];
-          for (const d of ev.permission_denials ?? []) {
-            const rule = ruleFor(d.tool_name, d.tool_input);
-            denials.set(rule, { tool: d.tool_name, rule, summary: describeTool(d.tool_name, d.tool_input) });
-          }
+          for (const d of ev.permission_denials ?? []) addDenial(denials, d.tool_name, d.tool_input);
           // Claude Code exits only once stdin is closed. A message it hasn't read yet starts another turn right after this
           // answer, so then it stays open for that turn (the timer below still ends it if none comes).
           if (!unread.size) closeInput();
@@ -532,12 +539,14 @@ function stubRun(o: RunOptions): Run {
     if (/stub-bubbles/.test(lastLine)) return { ...base, text: "found it\n---\n`paths.ts:36` defaults to the home folder\n---\nwant me to change it?", denials: [] };
     if (o.chat && /\bjob\b/i.test(lastLine)) return { ...base, text: "(stub) On it, I started a job.", denials: [] };
     const asks = lastLine.match(/stub-permission: (.+)/)?.[1];
-    if (asks && !o.chat)
-      stubRefused.set(o.sessionId, asks.split(";").map((a) => {
+    if (asks && !o.chat) {
+      const denials = new Map<string, Denial>();
+      for (const a of asks.split(";")) {
         const [tool, ...rest] = a.trim().split(" ");
-        const input = { command: rest.join(" ") };
-        return { tool, rule: ruleFor(tool, input), summary: describeTool(tool, input) };
-      }));
+        addDenial(denials, tool, { command: rest.join(" ") });
+      }
+      stubRefused.set(o.sessionId, [...denials.values()]);
+    }
     const refused = (stubRefused.get(o.sessionId) ?? []).filter((d) => !o.allowedTools.includes(d.rule));
     if (refused.length) return { ...base, text: `(stub) I was refused ${refused.map((d) => d.summary).join(", ")}. Can I?`, denials: refused };
     if (/stub-permission/.test(lastLine) && !asks && !o.allowedTools.length)

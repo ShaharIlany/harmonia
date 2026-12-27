@@ -87,14 +87,14 @@ test("the transcript shows a message that arrived mid-turn, and not Claude Code'
 // says how it behaves: "late…" answers before it reads a message, and what follows is how the message's turn ends (only
 // the first message's: a second one gets a good turn). "wake…" answers, and a background task then wakes it for a turn
 // that fails. "brief limit": the brief's own turn fails; "wake, brief limit": it does, and a wake's turn then works. "denied…" is refused a tool in its first turn, "denied both…"
-// two, "denied three…" those and one more, "denied second…" only the other one, and "denied write <file>" a Write. The file "runs" gets a + when it starts and a - when it ends.
+// two, "denied three…" those and one more, "denied second…" only the other one, and "denied write <file>[;<file>…]" a Write of each. The file "runs" gets a + when it starts and a - when it ends.
 const FAKE = `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeSync } from "node:fs";
 appendFileSync("runs", "+");
 process.on("exit", () => appendFileSync("runs", "-"));
 const said = existsSync("mode") ? readFileSync("mode", "utf8") : "";
 const deny = said.match(/^denied( both| second| three| write \\S+)?(, )?/), mode = said.replace(deny?.[0] ?? "", "");
-const file = deny?.[1]?.match(/^ write (.+)/)?.[1];
+const files = deny?.[1]?.match(/^ write (.+)/)?.[1].split(";");
 const denied = !deny ? [] : deny[1] === " three" ? ["bun test", "git push", "bun lint"] : deny[1] === " both" ? ["bun test", "git push"] : deny[1] ? ["git push"] : ["bun test"];
 const limit = { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit" };
 const out = (o) => writeSync(1, JSON.stringify(o) + "\\n");
@@ -128,7 +128,7 @@ for (let turn = 1; ; turn++) {
     for (let i = 0; i < 5; i++) { await Bun.sleep(100); if (!late) take(); }
     out({ type: "assistant", message: { content: [{ type: "text", text: "answer" }] } });
     out({ type: "result", result: mode.includes("silent") ? "" : "read: " + got.splice(0).join(" + "), total_cost_usd: 0.01, usage: {},
-      permission_denials: turn === 1 ? (file ? [{ tool_name: "Write", tool_input: { file_path: file } }] : denied.map((command) => ({ tool_name: "Bash", tool_input: { command } }))) : [] });
+      permission_denials: turn === 1 ? (files ? files.map((file_path) => ({ tool_name: "Write", tool_input: { file_path } })) : denied.map((command) => ({ tool_name: "Bash", tool_input: { command } }))) : [] });
     if (wake) {
       out({ type: "system", subtype: "init" });
       if (mode.endsWith("crash")) die("it crashed");
@@ -510,6 +510,42 @@ fakeTest("a different request for a tool gets its own card, while another one wa
   `);
   expect(denied).toEqual({ writes: ["Write: /a/secret denied", "Write: /b/report pending"], status: "blocked" });
 }, 30_000);
+
+fakeTest("a run refused several Writes gets a card for each file, and one answer settles them", async () => {
+  const deep = "/deep/folder".repeat(8); // longer than the activity line shows, so only the end tells the files apart
+  const files = ["/a/secret", "/b/report", `${deep}/one`, `${deep}/two`];
+  const answered = (decision: string) => twoCards(`
+    const writes = () => cards().map((m) => m.meta.permission).filter((p) => p.tool === "Write").map((p) => p.summary + " " + p.status);
+    mode("denied write ${[...files, files[0]].join(";")}");
+    decide(0, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    const before = writes();
+    mode("");
+    decide(2, "${decision}");
+    const after = writes();
+    await until(() => job.status !== "running" && runs().endsWith("-"));
+    await Bun.sleep(300);
+    return { before, after, status: job.status, runs: runs(), always: ch.allowedTools };
+  `);
+  const all = (status: string) => files.map((f) => `Write: ${f} ${status}`);
+  expect(await answered("once")).toEqual({ before: all("pending"), after: all("once"), status: "done", runs: "+-+-+-", always: [] });
+  expect(await answered("always")).toEqual({ before: all("pending"), after: all("always"), status: "done", runs: "+-+-+-", always: ["Write"] });
+  expect(await answered("denied")).toEqual({ before: all("pending"), after: all("denied"), status: "stopped", runs: "+-+-", always: [] });
+}, 30_000);
+
+fakeTest("a run refused a denied file again still asks about another one it was refused", async () => {
+  const r = await twoCards(`
+    mode("denied write /b/report");
+    decide(0, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    decide(2, "denied");
+    mode("denied write /a/secret;/b/report");
+    decide(1, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-+-");
+    return { status: job.status, cards: cards().slice(2).map((m) => m.meta.permission.summary + " " + m.meta.permission.status) };
+  `);
+  expect(r).toEqual({ status: "blocked", cards: ["Write: /b/report denied", "Write: /a/secret pending"] });
+}, 20_000);
 
 fakeTest("a tool denied before another card is allowed gets no new card from that run", async () => {
   const r = await twoCards(`
