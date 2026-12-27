@@ -512,7 +512,7 @@ fakeTest("a different request for a tool gets its own card, while another one wa
 }, 30_000);
 
 fakeTest("a run refused several Writes gets a card for each file, and one answer settles them", async () => {
-  const deep = "/deep/folder".repeat(8); // longer than the activity line shows, so only the end tells the files apart
+  const deep = "/deep/folder".repeat(50); // long, so only the end tells the files apart
   const files = ["/a/secret", "/b/report", `${deep}/one`, `${deep}/two`];
   const answered = (decision: string) => twoCards(`
     const writes = () => cards().map((m) => m.meta.permission).filter((p) => p.tool === "Write").map((p) => p.summary + " " + p.status);
@@ -530,7 +530,7 @@ fakeTest("a run refused several Writes gets a card for each file, and one answer
   const all = (status: string) => files.map((f) => `Write: ${f} ${status}`);
   expect(await answered("once")).toEqual({ before: all("pending"), after: all("once"), status: "done", runs: "+-+-+-", always: [] });
   expect(await answered("always")).toEqual({ before: all("pending"), after: all("always"), status: "done", runs: "+-+-+-", always: ["Write"] });
-  expect(await answered("denied")).toEqual({ before: all("pending"), after: all("denied"), status: "stopped", runs: "+-+-", always: [] });
+  expect(await answered("denied")).toEqual({ before: all("pending"), after: all("denied"), status: "blocked", runs: "+-+-", always: [] });
 }, 30_000);
 
 fakeTest("a run refused a denied file again still asks about another one it was refused", async () => {
@@ -556,7 +556,7 @@ fakeTest("a tool denied before another card is allowed gets no new card from tha
     await until(() => job.status !== "running" && runs() === "+-+-");
     return { stopped, status: job.status, cards: cards().length, left: job.denied };
   `);
-  expect(r).toEqual({ stopped: "stopped", status: "done", cards: 2 });
+  expect(r).toEqual({ stopped: "blocked", status: "done", cards: 2 });
 }, 20_000);
 
 fakeTest("denying a card left over on a finished job leaves it finished", async () => {
@@ -642,6 +642,43 @@ test("denying one of two cards for a tool counts for both, and the cards say wha
   expect(job.report).toContain("refused Write: /a, Write: /b.");
   expect(statuses()).toEqual(["denied", "denied", "once"]);
   expect(job.status).toBe("done");
+}, 15_000);
+
+test("a job needs permission until its last card is answered, and stops if that's a no too", async () => {
+  const c = createChannel("deny-in-turn", tmp);
+  const cards = () => messages.get(c.id)!.filter((m) => m.meta?.permission);
+  team.startJob(c, "elliot", { title: "Asks", brief: "[x] stub-permission: Write /a/secret; Write /b/report; Bash bun test" });
+  const job = c.jobs[0];
+  await until(() => job.status === "blocked");
+  team.decide(c, cards()[0].id, "denied");
+  expect(job.status).toBe("blocked");
+  expect(team.events.get(`${c.id}:elliot`).at(-1)).toContain('denied Write. Job j1 "Asks" still waits for an answer on Bash(bun test).');
+  team.decide(c, cards()[2].id, "denied");
+  expect(job.status).toBe("stopped");
+  expect(team.events.get(`${c.id}:elliot`).at(-1)).toContain('so job j1 "Asks" stopped');
+}, 15_000);
+
+test("a long command is whole on its card, and two that differ only at the end get a card each", async () => {
+  const c = createChannel("long-commands", tmp);
+  const cards = () => messages.get(c.id)!.filter((m) => m.meta?.permission);
+  const long = `echo ${"x".repeat(200)} && rm -rf /tmp/x`;
+  team.startJob(c, "elliot", { title: "Long", brief: `[x] stub-permission: Bash ${long}/END; Bash ${long}/OTHER` });
+  await until(() => c.jobs[0].status === "blocked");
+  expect(cards().map((m) => m.meta!.permission!.summary)).toEqual([`Bash: ${long}/END`, `Bash: ${long}/OTHER`]);
+  const slack = (summary: string, covers?: string): string => {
+    const m = structuredClone(cards()[0]);
+    Object.assign(m.meta!.permission!, { summary, covers });
+    return (slackCard(m, c)!.blocks[0] as any).text.text;
+  };
+  expect(slack(`Bash: ${long}/END`)).toEndWith(`\n\`Bash: ${long.replace("&&", "&amp;&amp;")}/END\``);
+  expect(slack("Bash: echo `date`\nls")).toEndWith("```Bash: echo `date`\nls```");
+  // Too long for Slack, also once & is written as &amp;: cut, and the card says so and where the rest is.
+  for (const n of [2900, 4000]) {
+    const cut = slack("Write: " + "&".repeat(n), "Allow once: any file");
+    expect(cut.length).toBeLessThanOrEqual(3000);
+    expect(cut).toContain("&amp;…`\n:warning: *This is only the start");
+    expect(cut).toEndWith("on the card in Harmonia before you allow it.\nAllow once: any file");
+  }
 }, 15_000);
 
 test("what Allow covers, by kind of tool", () => {

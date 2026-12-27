@@ -49,13 +49,16 @@ runs once more with that when the current run ends; if you deny one, it keeps
 running without it. Refused the same request again in that run (or in its next
 one, if you denied it while the job wasn't running), or in the one that follows an
 Allow, it posts no new card. A request also gets no second card while its first
-one waits. The same request means the same card text: a Write to another file gets
+one waits. The same request means the same card text, which is the whole
+command or path, however long: a Write to another file gets
 its own card, also when one run is refused both. But Allow and Deny are for the tool (for Bash, that exact command),
 so your answer to one card also settles the job's other cards for that tool, and
 a denial counts for all of those. The card says so when Allow covers more than the
 request it shows, for example "Allow once: this job may write to any file, also
 when it's continued. Always: so may every job in this channel, from now on." A
-Bash card has no such line: both buttons are for that command.
+Bash card has no such line: both buttons are for that command. While one of its
+cards waits, the job stays "Needs permission", also when you deny another; it's
+"Stopped" once you've denied the last one.
 Denying a card left over on a job that has already ended doesn't change how it
 ended. A session never has two runs at once. (Jobs run with
 `--input-format stream-json`, and Harmonia closes their stdin at the answer.)

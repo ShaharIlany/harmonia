@@ -104,7 +104,8 @@ connected and paired.
   (a connector, through `request_tool`), its message in Slack has
   **Approve** / **Deny**; a permission card has **Allow once** / **Always in
   #channel** / **Deny**, and says when Allow covers more than the request it
-  shows. Only your clicks count (anyone else gets a note only
+  shows. A command too long for a Slack message is cut, and the card says so:
+  the one in Harmonia has all of it. Only your clicks count (anyone else gets a note only
   they see). Decide in Slack or in the app: the Slack message then says what
   you chose, without the buttons.
 - **Only you wake the teammates.** Other people's messages in a linked

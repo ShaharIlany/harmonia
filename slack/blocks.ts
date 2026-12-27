@@ -12,7 +12,8 @@ export const VALUE_MAX = 150; // … and its value (the project's folder)
 
 // Block Kit pieces.
 export const plain = (text: string) => ({ type: "plain_text", text });
-export const section = (mrkdwnText: string) => ({ type: "section", text: { type: "mrkdwn", text: mrkdwnText.slice(0, 3000) } });
+export const SECTION_MAX = 3000; // Slack's limit for a section's text
+export const section = (mrkdwnText: string) => ({ type: "section", text: { type: "mrkdwn", text: mrkdwnText.slice(0, SECTION_MAX) } });
 export const button = (label: string, action_id: string, value: string, style?: "primary" | "danger") => ({ type: "button", text: plain(label.slice(0, 75)), action_id, value, ...(style && { style }) });
 /** What a button acts on: a message in a Harmonia channel. */
 export const target = (ch: Channel, m: Message) => JSON.stringify({ c: ch.id, m: m.id });
@@ -75,7 +76,9 @@ export function card(m: Message, ch: Channel): { text: string; blocks: unknown[]
   }
   const p = m.kind === "permission" ? m.meta?.permission : undefined;
   if (p) {
-    const text = `:closed_lock_with_key: *${name}*${p.jobId ? `'s job ${escapeSlack(p.jobId)}` : ""} wants to use ${escapeSlack(p.tool)}\n\`${escapeSlack(p.summary)}\`${p.covers && p.status === "pending" ? `\n${escapeSlack(p.covers)}` : ""}`;
+    const head = `:closed_lock_with_key: *${name}*${p.jobId ? `'s job ${escapeSlack(p.jobId)}` : ""} wants to use ${escapeSlack(p.tool)}\n`;
+    const covers = p.covers && p.status === "pending" ? `\n${escapeSlack(p.covers)}` : "";
+    const text = head + code(p.summary, SECTION_MAX - head.length - covers.length) + covers;
     const done = { pending: undefined, once: ":white_check_mark: Allowed once", always: `:white_check_mark: Allowed in #${escapeSlack(ch.name)}`, denied: ":no_entry_sign: Denied" }[p.status];
     return decided(text, done, [
       button("Allow once", "harmonia:perm:once", value, "primary"),
@@ -93,7 +96,19 @@ export function card(m: Message, ch: Channel): { text: string; blocks: unknown[]
   }
 }
 
+const CUT = "\n:warning: *This is only the start: it's too long for Slack.* Read all of it on the card in Harmonia before you allow it.";
+
+/** A request as code, whole if it fits in `room`. If it doesn't, the card says so: what you allow is all of it. */
+function code(request: string, room: number): string {
+  const fence = /[`\n]/.test(request) ? "```" : "`"; // one backtick can't hold a line break or another backtick
+  const text = escapeSlack(request.replace(/```/g, "`\u200b`\u200b`")); // a fence inside would end this one
+  if (text.length + 2 * fence.length <= room) return fence + text + fence;
+  const start = text.slice(0, room - 2 * fence.length - CUT.length - 1).replace(/&[a-z]*$/, ""); // not half an &amp;
+  return `${fence}${start}…${fence}${CUT}`;
+}
+
 export const decided = (text: string, done: string | undefined, buttons: unknown[]) => ({
   text: done ? `${text}\n${done}` : text,
-  blocks: [section(text), done ? { type: "context", elements: [{ type: "mrkdwn", text: done }] } : { type: "actions", elements: buttons }],
+  // Opened up while it waits: behind Slack's "See more", the end of what you allow could go unseen.
+  blocks: [{ ...section(text), ...(!done && { expand: true }) }, done ? { type: "context", elements: [{ type: "mrkdwn", text: done }] } : { type: "actions", elements: buttons }],
 });

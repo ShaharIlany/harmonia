@@ -184,11 +184,11 @@ export async function probeUsage(cwd: string) {
 
 const short = (s: string, n = 80) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-/** One line about what a tool call is doing, for the "is working…" bar. */
-export function describeTool(name: string, input: Record<string, any> = {}, max?: number): string {
+/** One line about what a tool call is doing, for the "is working…" bar. `full`: all of it, as it was written. */
+export function describeTool(name: string, input: Record<string, any> = {}, full = false): string {
   const tool = name.replace(/^mcp__.*?__/, "");
   const detail = input.command ?? input.file_path ?? input.pattern ?? input.url ?? input.query ?? input.description ?? "";
-  return detail ? `${tool}: ${short(String(detail).replace(/\s+/g, " "), max)}` : tool;
+  return detail ? `${tool}: ${full ? detail : short(String(detail).replace(/\s+/g, " "))}` : tool;
 }
 
 /** The --allowedTools rule that would let this exact call through. */
@@ -197,12 +197,12 @@ function ruleFor(tool: string, input: Record<string, any> = {}): string {
 }
 
 /**
- * Adds a refused call to a run's list: once per rule and summary, which is what team.ts tells requests apart by. Only
- * the summary has a Write's file, so it's cut later than usual: two long paths can differ just at the end.
+ * Adds a refused call to a run's list: once per rule and summary, which is what team.ts tells requests apart by. The
+ * summary is the whole request: the card shows what you allow, and two long ones can differ just at the end.
  */
 function addDenial(denials: Map<string, Denial>, tool: string, input: Record<string, any> = {}) {
   const rule = ruleFor(tool, input);
-  const summary = describeTool(tool, input, rule === tool ? 500 : undefined);
+  const summary = describeTool(tool, input, true);
   denials.set(`${rule}\n${summary}`, { tool, rule, summary });
 }
 

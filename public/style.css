@@ -474,6 +474,9 @@ details.report .md { margin-top: 8px; padding: 10px 12px; border-radius: 8px; ba
 .perm-reason { font-size: 13px; color: var(--muted-foreground); margin-top: 6px !important; }
 .cmd { margin: 0 12px; padding: 8px 10px; border-radius: 8px; background: var(--muted); font: 12.5px/1.5 var(--mono); display: flex; gap: 8px; white-space: pre-wrap; word-break: break-all;
   max-height: 240px; overflow: auto; }
+/* A shadow at the bottom while there's more to scroll to: phones hide the scrollbar, and Allow covers the end too. */
+.approve .cmd { background: linear-gradient(transparent, var(--muted) 70%) 0 100% / 100% 40px no-repeat local,
+  linear-gradient(transparent, color-mix(in oklch, var(--foreground) 35%, var(--muted))) 0 100% / 100% 16px no-repeat scroll, var(--muted); }
 .cmd .pr { color: var(--muted-foreground); user-select: none; }
 .approve .ft { display: flex; gap: 6px; padding: 10px 12px 12px; flex-wrap: wrap; }
 .approve .ft .grow { flex: 1; }

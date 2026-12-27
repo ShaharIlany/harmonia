@@ -462,6 +462,12 @@ export class Team {
           this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${job.id} "${job.title}" had already ended, so that changes nothing for it.`);
           return this.wake(ch, job.agentId);
         }
+        // Another of its cards still waits: allowing that one runs the job again, so it isn't over.
+        const waits = messages.get(ch.id)!.map((m) => m.meta?.permission).filter((q) => q?.jobId === job.id && q.status === "pending");
+        if (waits.length) {
+          this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${job.id} "${job.title}" still waits for an answer on ${waits.map((q) => q!.rule).join(", ")}.`);
+          return this.wake(ch, job.agentId);
+        }
         job.status = "stopped";
         job.endedAt = Date.now();
         this.emitJob(ch, job);
