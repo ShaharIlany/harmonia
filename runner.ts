@@ -28,10 +28,11 @@ export type RunResult = {
   denials: Denial[];
   answered?: boolean; // it gave its answer, even if it was stopped or closed after that
   /**
-   * It answered, but a later turn (for a message, or a background task that ended) didn't end in a good result: why, and
-   * the ids of the messages it hadn't finished.
+   * It ended a turn well, but another one (for a message, or a background task that ended) didn't end in a good result:
+   * the errors those turns gave, how the run itself ended if that was in the middle of one, the ids of the messages it
+   * hadn't finished, and whether the prompt's own turn was one of those that failed.
    */
-  cutOff?: { error: string; messages: string[] };
+  cutOff?: { errors: string[]; exit?: string; messages: string[]; prompt: boolean };
   leftRunning?: string[]; // closed after its answer because of these background tasks, still running
   closedAfter?: number; // with leftRunning: how long after its answer it was closed (ms)
 };
@@ -183,16 +184,26 @@ export async function probeUsage(cwd: string) {
 
 const short = (s: string, n = 80) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-/** One line about what a tool call is doing, for the "is working…" bar. */
-export function describeTool(name: string, input: Record<string, any> = {}): string {
+/** One line about what a tool call is doing, for the "is working…" bar. `full`: all of it, as it was written. */
+export function describeTool(name: string, input: Record<string, any> = {}, full = false): string {
   const tool = name.replace(/^mcp__.*?__/, "");
   const detail = input.command ?? input.file_path ?? input.pattern ?? input.url ?? input.query ?? input.description ?? "";
-  return detail ? `${tool}: ${short(String(detail).replace(/\s+/g, " "))}` : tool;
+  return detail ? `${tool}: ${full ? detail : short(String(detail).replace(/\s+/g, " "))}` : tool;
 }
 
 /** The --allowedTools rule that would let this exact call through. */
 function ruleFor(tool: string, input: Record<string, any> = {}): string {
   return tool === "Bash" && input.command ? `Bash(${input.command})` : tool;
+}
+
+/**
+ * Adds a refused call to a run's list: once per rule and summary, which is what team.ts tells requests apart by. The
+ * summary is the whole request: the card shows what you allow, and two long ones can differ just at the end.
+ */
+function addDenial(denials: Map<string, Denial>, tool: string, input: Record<string, any> = {}) {
+  const rule = ruleFor(tool, input);
+  const summary = describeTool(tool, input, true);
+  denials.set(`${rule}\n${summary}`, { tool, rule, summary });
 }
 
 /**
@@ -315,7 +326,10 @@ export function runAgent(o: RunOptions): Run {
     let answered = false; // and not woken since
     let midTurn = false; // a turn has started, and its result isn't in
     let turnError: string | undefined; // the last turn's, when it ended in an error
-    let readThisTurn: string[] = []; // messages read since the last good result
+    let readThisTurn: string[] = []; // messages read since the last result
+    let good = false; // a turn ended in a good result, even one without text
+    // The turns with the prompt or a message that ended in an error, whatever came after.
+    const failed = { errors: [] as string[], messages: [] as string[], prompt: false };
     let leftRunning: string[] | undefined;
     let closedAfter = 0;
     let lastText = "";
@@ -385,16 +399,20 @@ export function runAgent(o: RunOptions): Run {
           }
         } else if (ev.type === "rate_limit_event") readUsage(ev.rate_limit_info);
         else if (ev.type === "result") {
+          const firstResult = !final;
           final = ev;
           midTurn = false;
           const text = String(ev.result ?? "").trim();
           if (text && !ev.is_error && !answers.includes(text)) answers.push(text);
           turnError = ev.is_error ? text || (ev.errors ?? []).join("\n") || String(ev.subtype ?? "error") : undefined;
-          if (!ev.is_error) readThisTurn = [];
-          for (const d of ev.permission_denials ?? []) {
-            const rule = ruleFor(d.tool_name, d.tool_input);
-            denials.set(rule, { tool: d.tool_name, rule, summary: describeTool(d.tool_name, d.tool_input) });
+          if (!ev.is_error) good = true;
+          else if (firstResult || readThisTurn.length) {
+            if (firstResult) failed.prompt = true;
+            failed.errors.push(turnError!);
+            failed.messages.push(...readThisTurn);
           }
+          readThisTurn = [];
+          for (const d of ev.permission_denials ?? []) addDenial(denials, d.tool_name, d.tool_input);
           // Claude Code exits only once stdin is closed. A message it hasn't read yet starts another turn right after this
           // answer, so then it stays open for that turn (the timer below still ends it if none comes).
           if (!unread.size) closeInput();
@@ -418,12 +436,13 @@ export function runAgent(o: RunOptions): Run {
     const exitError = async () => (await new Response(proc.stderr).text()).trim() || `claude exited with code ${proc.exitCode}`;
     if (!final) return { text: await exitError(), sessionId, isError: true, denials: [] };
     // It ended in the middle of a turn, or with a message still waiting for one.
-    if (midTurn) turnError = await exitError();
-    else if (unread.size) turnError ??= await exitError();
+    const exit = midTurn || (unread.size && turnError === undefined) ? await exitError() : undefined;
+    const errors = [...new Set([...failed.errors, ...(turnError !== undefined && !midTurn ? [turnError] : [])])];
+    const cutOff = good && (errors.length || exit !== undefined) ? { errors, exit, messages: [...failed.messages, ...readThisTurn, ...unread], prompt: failed.prompt } : undefined;
     const u = final.usage ?? {};
     const inputTotal = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
     return {
-      text: answers.length ? answers.join("\n\n") : String(final.result ?? lastText ?? "").trim(),
+      text: answers.length || cutOff ? answers.join("\n\n") : String(final.result ?? lastText ?? "").trim(),
       sessionId: final.session_id ?? sessionId,
       isError: !answers.length && !!final.is_error,
       cost: runCost(final.session_id ?? sessionId, final.total_cost_usd, o.resume),
@@ -436,7 +455,7 @@ export function runAgent(o: RunOptions): Run {
       firstInput,
       denials: [...denials.values()],
       answered: answers.length > 0,
-      ...(answers.length > 0 && turnError !== undefined && { cutOff: { error: turnError, messages: [...readThisTurn, ...unread] } }),
+      ...(cutOff && { cutOff }),
       ...(leftRunning && { leftRunning, closedAfter }),
     };
   })();
@@ -484,6 +503,9 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { 
   put(file, line("assistant", [{ type: "text", text: "done: nothing to change." }]));
 }
 
+/** What a stub job was refused ("stub-permission: Write /a; Bash ls"), by session: it's refused that again until it's allowed. */
+const stubRefused = new Map<string, Denial[]>();
+
 /** HARMONIA_STUB=1: canned replies, for trying the UI without spending a run. */
 function stubRun(o: RunOptions): Run {
   let stopped = false;
@@ -516,7 +538,18 @@ function stubRun(o: RunOptions): Run {
     }
     if (/stub-bubbles/.test(lastLine)) return { ...base, text: "found it\n---\n`paths.ts:36` defaults to the home folder\n---\nwant me to change it?", denials: [] };
     if (o.chat && /\bjob\b/i.test(lastLine)) return { ...base, text: "(stub) On it, I started a job.", denials: [] };
-    if (/stub-permission/.test(lastLine) && !o.allowedTools.length)
+    const asks = lastLine.match(/stub-permission: (.+)/)?.[1];
+    if (asks && !o.chat) {
+      const denials = new Map<string, Denial>();
+      for (const a of asks.split(";")) {
+        const [tool, ...rest] = a.trim().split(" ");
+        addDenial(denials, tool, { command: rest.join(" ") });
+      }
+      stubRefused.set(o.sessionId, [...denials.values()]);
+    }
+    const refused = (stubRefused.get(o.sessionId) ?? []).filter((d) => !o.allowedTools.includes(d.rule));
+    if (refused.length) return { ...base, text: `(stub) I was refused ${refused.map((d) => d.summary).join(", ")}. Can I?`, denials: refused };
+    if (/stub-permission/.test(lastLine) && !asks && !o.allowedTools.length)
       return { ...base, text: "I need to run the tests for this, can I?", denials: [{ tool: "Bash", rule: "Bash(bun test)", summary: "Bash: bun test" }] };
     const attached = [...o.prompt.matchAll(/^ {2}attached file: (.+) \(/gm)].map((m) => m[1].split("/").pop());
     if (o.chat && attached.length) return { ...base, text: `(stub) Got ${attached.length === 1 ? "the file" : `${attached.length} files`}: ${attached.map((n) => `\`${n}\``).join(", ")}`, denials: [] };

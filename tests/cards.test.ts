@@ -28,6 +28,21 @@ describe("permission card", () => {
     expect(html).not.toContain("decided");
     expect(html).not.toContain("undefined");
   });
+  test("says what Allow covers while it waits, and nothing more for a Bash command", () => {
+    const write = (status: string) => {
+      const m = permission(status);
+      Object.assign(m.meta.permission, { tool: "Write", rule: "Write", summary: "Write: /a/secret", covers: "Allow once: <any file>" });
+      return m;
+    };
+    expect(card(write("pending"))).toContain('<div class="perm-reason">Allow once: &lt;any file&gt;</div>');
+    expect(card(write("once"))).not.toContain("any file");
+    expect(card(permission("pending"))).not.toContain("perm-reason");
+  });
+  test("shows all of a long command", () => {
+    const m = permission("pending");
+    m.meta.permission.summary = `Bash: echo ${"x".repeat(5000)} && rm -rf /tmp/x/END`;
+    expect(card(m)).toContain(`<span>echo ${"x".repeat(5000)} &amp;&amp; rm -rf /tmp/x/END</span>`);
+  });
   test("decided names the decision and the tool once", () => {
     const html = card(permission("once"));
     expect(html).toContain("Allowed once");

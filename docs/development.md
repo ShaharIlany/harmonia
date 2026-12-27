@@ -23,6 +23,8 @@ nothing outside a temp folder is touched). No workflow runs them: run them yours
 `bun run stub` starts the server on port 4748 with canned replies, no Claude runs and its data in `./data-stub`
 (`HARMONIA_STUB=1`). The last line of a message picks a canned behaviour: `stub-slow`, `stub-react`, `stub-tools`,
 `stub-bubbles` or `stub-permission`; a word `job` starts a stub job, and `need a tool` makes a tool request.
+`start a job stub-permission: Write /a; Write /b; Bash ls` starts a job that is refused those tools, a card each,
+until you allow them. Nothing runs, so any tool's name will do.
 
 ## Trying a change before it's merged
 

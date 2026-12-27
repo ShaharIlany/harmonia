@@ -40,8 +40,27 @@ teammate is told it wasn't delivered and continues the job instead (or, if the
 job waits on a permission card, waits for your decision). If a job
 ends before reading one, the teammate is told that too. A message that arrives
 while the job writes its answer gets a turn of its own; if that turn fails or is
-stopped, so is the job, and the report has the answer, the error and the
-unfinished message. (Jobs run with
+stopped, so is the job, even if a later message's turn works, and the report has
+the answer, the error and the unfinished message. The same goes for the brief's
+own turn. While a job's permission card
+waits for your decision, the job can't be continued either (`continue_job`):
+Allow runs it again by itself. If you allow a second card while the job runs, it
+runs once more with that when the current run ends; if you deny one, it keeps
+running without it. Refused the same request again in that run (or in its next
+one, if you denied it while the job wasn't running), or in the one that follows an
+Allow, it posts no new card. A request also gets no second card while its first
+one waits. The same request means the same card text, which is the whole
+command or path, however long: a Write to another file gets
+its own card, also when one run is refused both. But Allow and Deny are for the tool (for Bash, that exact command),
+so your answer to one card also settles the job's other cards for that tool, and
+a denial counts for all of those. The card says so when Allow covers more than the
+request it shows, for example "Allow once: this job may write to any file, also
+when it's continued. Always: so may every job in this channel, from now on." A
+Bash card has no such line: both buttons are for that command. While one of its
+cards waits, the job stays "Needs permission", also when you deny another; it's
+"Stopped" once you've denied the last one.
+Denying a card left over on a job that has already ended doesn't change how it
+ended. A session never has two runs at once. (Jobs run with
 `--input-format stream-json`, and Harmonia closes their stdin at the answer.)
 
 **Job transcript.** The Transcript button on a job card (or in the Sessions panel)
@@ -215,7 +234,9 @@ Jobs and memories stay.
   after the answer (`HARMONIA_LINGER_MINUTES`) for commands without one. Then
   it closes the job with that answer and stops what it started, and the
   report says so. A background command that ends sooner wakes the job for
-  another turn, and that answer adds to the report. The job rules tell
+  another turn, and that answer adds to the report; if that turn fails, the job
+  is still done (or still waits on its permission card), with a note about the
+  error above its answer. The job rules tell
   teammates never to end a turn to wait for something, since a turn's end is
   the job's report. Stopping a job that has already answered counts as done
   (unless it was back at work on another turn: then it's stopped): the

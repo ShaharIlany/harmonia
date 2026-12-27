@@ -17,7 +17,7 @@ import { sandboxActive } from "./sandbox";
 import { parseTask } from "./tasks";
 import { defaultPermissionMode, permissionModeOf } from "./permission-mode";
 import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief, composeJobMessage, fill, jobPrompt, jobTitle, roster } from "./prompts";
-import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
+import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, allowCovers, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
 import { statusPrompt } from "./status-prompt";
 import {
@@ -141,6 +141,8 @@ const RESUME_FILE = join(DATA, "resume.json");
 const RESUME_WITHIN = 60 * 60_000;
 const JOB_RESUME_PROMPT =
   "Harmonia restarted for an app update while you were working, and your run was cut off. Continue the job from where you stopped. Check what's already done (files, commands, anything you sent) before you redo any of it.";
+
+const allowedPrompt = (rules: string[]) => `${USER_NAME} allowed ${rules.join(", ")}. Continue the job from where you stopped.`;
 
 export class Team {
   private busy = new Map<string, Busy>(); // teammate id → its chat turn
@@ -425,15 +427,47 @@ export class Team {
     const msg = messages.get(ch.id)?.find((m) => m.id === messageId);
     const p = msg?.meta?.permission;
     if (!msg || !p || p.status !== "pending") return;
-    p.status = decision;
+    // The job's other cards for the same rule are answered too: one left waiting would hold the job back.
+    const same = messages.get(ch.id)!.filter((m) => {
+      const q = m.meta?.permission;
+      return m === msg || (!!p.jobId && q?.jobId === p.jobId && q.rule === p.rule && q.status === "pending");
+    });
+    for (const m of same) m.meta!.permission!.status = decision;
     saveMessages(ch.id);
-    this.emit({ type: "update", channelId: ch.id, message: msg });
+    for (const m of same) this.emit({ type: "update", channelId: ch.id, message: m });
     if (decision === "always" && !ch.allowedTools.includes(p.rule)) ch.allowedTools.push(p.rule);
     saveChannels();
 
     const job = p.jobId ? ch.jobs.find((j) => j.id === p.jobId) : undefined;
     if (job) {
+      // Already running (another of its cards was allowed first): a second run on the session would mix the two up.
+      const live = this.runningOnSession(ch, job);
       if (decision === "denied") {
+        const run = live ?? job;
+        run.denied = [...(run.denied ?? []), ...same.map((m) => m.meta!.permission!).map(({ rule, summary }) => ({ rule, summary }))]; // until its run, or its next one, ends
+        saveChannels();
+      }
+      if (live) {
+        if (decision === "denied") {
+          this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${live.id} "${live.title}" is still running, without it.`);
+          return this.wake(ch, job.agentId);
+        }
+        if (decision === "once") live.allowed.push(p.rule);
+        live.allowedMeanwhile = [...(live.allowedMeanwhile ?? []), p.rule]; // runJob goes on with it when this run ends
+        return saveChannels();
+      }
+      if (decision === "denied") {
+        // Only a job that waits on its cards stops: one that has ended keeps how it ended.
+        if (job.status !== "blocked") {
+          this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${job.id} "${job.title}" had already ended, so that changes nothing for it.`);
+          return this.wake(ch, job.agentId);
+        }
+        // Another of its cards still waits: allowing that one runs the job again, so it isn't over.
+        const waits = messages.get(ch.id)!.map((m) => m.meta?.permission).filter((q) => q?.jobId === job.id && q.status === "pending");
+        if (waits.length) {
+          this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${job.id} "${job.title}" still waits for an answer on ${waits.map((q) => q!.rule).join(", ")}.`);
+          return this.wake(ch, job.agentId);
+        }
         job.status = "stopped";
         job.endedAt = Date.now();
         this.emitJob(ch, job);
@@ -441,7 +475,7 @@ export class Team {
         return this.wake(ch, job.agentId);
       }
       if (decision === "once") job.allowed.push(p.rule);
-      return this.runJob(ch, job, `${USER_NAME} allowed ${p.rule}. Continue the job from where you stopped.`, true);
+      return this.runJob(ch, job, allowedPrompt([p.rule]), true);
     }
     if (decision === "denied") return;
     this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
@@ -1101,8 +1135,7 @@ export class Team {
     const key = `${ch.id}:${jobId}`;
     const run = this.jobRuns.get(key);
     if (!run) {
-      // Continued now, it would run twice on one session once the card is allowed.
-      if (job.status === "blocked")
+      if (job.status === "blocked" || this.waitsOnCard(ch, job))
         return `Not delivered: job ${jobId} is waiting for ${USER_NAME}'s decision on a permission card. Wait for that, and don't continue the job meanwhile: once allowed, it runs again and you can message it.`;
       return `Not delivered: job ${jobId} isn't running (${job.status}). To give it this, use start_job with continue_job "${jobId}".`;
     }
@@ -1166,12 +1199,29 @@ export class Team {
     this.startJob(ch, agentId, { title, brief: text, feedback: true }, prompt);
   }
 
+  /** The job running now on this job's session: itself, or one that continues it (or that it continues). */
+  private runningOnSession(ch: Channel, job: Job) {
+    return ch.jobs.find((j) => j.sessionId === job.sessionId && j.status === "running");
+  }
+
+  /**
+   * True while a permission card of this job, or of one that shares its session, has no answer. Allowing it runs the
+   * session again, so continuing the job before that would put two runs on one session.
+   */
+  private waitsOnCard(ch: Channel, job: Job) {
+    const ids = new Set(ch.jobs.filter((j) => j.sessionId === job.sessionId).map((j) => j.id));
+    return (messages.get(ch.id) ?? []).some((m) => m.meta?.permission?.status === "pending" && ids.has(m.meta.permission.jobId ?? ""));
+  }
+
   /** `prompt` is what the job is told when it differs from the brief shown on its card (feedback jobs). */
   private startJob(ch: Channel, agentId: string, input: { title: string; brief: string; done_when?: string; approved_actions?: string[]; continue_job?: string; feedback?: boolean; model?: string }, prompt?: string): string {
     if (input.model && !JOB_MODELS.includes(input.model)) return `There's no model "${input.model}" for a job: use ${JOB_MODELS.map((m) => `"${m}"`).join(" or ")}.`;
     const prev = input.continue_job ? ch.jobs.find((j) => j.id === input.continue_job && j.agentId === agentId && j.kind === "job") : undefined;
     if (input.continue_job && !prev) return `There's no job ${input.continue_job} of yours to continue.`;
-    if (prev?.status === "running") return `Job ${prev.id} is still running.`;
+    const live = prev && this.runningOnSession(ch, prev);
+    if (live) return `Job ${live.id} is still running${live === prev ? "" : " on that session"}.`;
+    if (prev && this.waitsOnCard(ch, prev))
+      return `Not started: job ${prev.id} has a permission card that ${USER_NAME} hasn't answered yet. Wait for that: if it's allowed, the job carries on by itself, and after either answer you can continue it.`;
     // The teammate's pick; else a continued job's own (switching makes it re-read its whole session); else the agent file's.
     const legacySmall = !input.model && prev?.size === "small";
     const model = input.model ?? prev?.model ?? (legacySmall ? undefined : jobModelOf(agentId));
@@ -1289,38 +1339,67 @@ export class Team {
         job.endedAt = Date.now();
         const quoted = (list: JobMessage[]) => list.map((m) => `"${clip(m.text, 500)}"`).join(", ");
         const cut = r.cutOff;
+        // It had answered, and only a background task's wake failed after that: it's still done, and the report says so.
+        const wakeFailed = !!cut && !stopped && !cut.prompt && !cut.messages.length && !!r.text;
         let text = r.text;
-        if (cut) {
+        if (wakeFailed) {
+          text = `**Note:** after the answer below, a background task woke the job, and that turn failed: ${[...cut.errors, ...(cut.exit === undefined ? [] : [cut.exit])].join("\n")}\n\n${r.text}`;
+        } else if (cut) {
           // First, so it isn't what gets cut from a long report in the chat.
           const unfinished = (job.messages ?? []).filter((m) => cut.messages.includes(m.id));
-          const when = unfinished.length ? `before it finished with ${unfinished.length === 1 ? "this message" : "these messages"}: ${quoted(unfinished)}` : "in a later turn";
-          text = `**Not finished:** after the answer below, the job ${stopped ? "was stopped" : "failed"} ${when}.${stopped ? "" : `\nThe error: ${cut.error}`}\n\n${r.text}`;
+          const parts = [
+            ...(cut.prompt ? ["its brief"] : []),
+            ...(unfinished.length ? [`${unfinished.length === 1 ? "this message" : "these messages"}: ${quoted(unfinished)}`] : []),
+          ];
+          const when = parts.length ? `before it finished with ${parts.join(" and ")}` : "in a later turn";
+          const errors = [...cut.errors, ...(cut.exit === undefined || stopped ? [] : [cut.exit])]; // stopped, the exit is no error
+          text = [
+            `**Not finished:** the job ${stopped ? "was stopped" : "failed"} ${when}.${r.text ? " What it did answer is below." : ""}${errors.map((e) => `\nThe error: ${e}`).join("")}`,
+            ...(r.text ? [r.text] : []),
+          ].join("\n\n");
         }
         job.report = r.leftRunning
           ? `${text}\n\n_Harmonia closed this job ${Math.round((r.closedAfter ?? 0) / 60_000)} min after this report, because something it started was still running: ${r.leftRunning.join(", ")}. It's stopped now._`
           : text;
+        // What you allowed while it ran, or denied then or before: it may have been refused that again. No new card then.
+        // Allow covers the whole rule, but a rule can be just the tool's name, so a denial only counts for the same request.
+        // What you denied holds for the run that follows an Allow too.
+        const more = job.allowedMeanwhile ?? [];
+        delete job.allowedMeanwhile;
+        const denied = job.denied ?? [];
+        if (!more.length || stopped) delete job.denied;
+        const denials = r.denials.filter((d) => !more.includes(d.rule) && !denied.some((x) => x.rule === d.rule && x.summary === d.summary));
         // Stopped after it had answered, and not in another turn: it was done, only waiting on something it left running.
         // No Allow cards then, either: allowing one would start again a job you've just stopped.
-        job.status = stopped ? (r.answered && !cut ? "done" : "stopped") : r.isError || cut ? "failed" : r.denials.length ? "blocked" : "done";
+        job.status = stopped ? (r.answered && !cut ? "done" : "stopped") : r.isError || (cut && !wakeFailed) ? "failed" : denials.length ? "blocked" : "done";
         saveChannels();
         this.emitJob(ch, job);
 
-        if (!stopped) for (const d of r.denials) {
+        if (!stopped) for (const d of denials) {
+          const waits = messages.get(ch.id)?.some((m) => {
+            const q = m.meta?.permission;
+            return q?.jobId === job.id && q.rule === d.rule && q.summary === d.summary && q.status === "pending";
+          });
+          if (waits) continue;
           this.post(ch, {
             author: job.agentId,
             kind: "permission",
             text: "",
-            meta: { permission: { agentId: job.agentId, jobId: job.id, tool: d.tool, rule: d.rule, summary: d.summary, status: "pending" } },
+            meta: { permission: { agentId: job.agentId, jobId: job.id, tool: d.tool, rule: d.rule, summary: d.summary, covers: allowCovers(d.tool, d.rule, ch), status: "pending" } },
           });
         }
         const missed = (job.messages ?? []).filter((m) => !m.read);
         if (missed.length)
           this.queueEvent(ch, job.agentId, `Job ${job.id} "${job.title}" ended before it read ${missed.length === 1 ? "your message" : "your messages"}: ${quoted(missed)}. If it still matters, use start_job with continue_job "${job.id}".`);
-        if (job.status === "done" || job.status === "failed" || cut) {
+        if (job.status === "done" || job.status === "failed" || (cut && stopped)) {
           const how = job.status === "done" ? "finished" : job.status === "failed" ? "failed" : "was stopped";
-          this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${how}. Its report:\n${reportInChat(text, job.id)}`);
+          const again = more.length && !stopped ? ` ${USER_NAME} allowed ${more.join(", ")} meanwhile, so it's running again, and another report follows.` : "";
+          this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${how}.${again} Its report:\n${reportInChat(text, job.id)}`);
           this.wake(ch, job.agentId);
         }
+        if (more.length && stopped)
+          this.queueEvent(ch, job.agentId, `${USER_NAME} allowed ${more.join(", ")} before job ${job.id} "${job.title}" was stopped, so it hasn't used that. The approval holds if you continue the job.`);
+        else if (more.length) this.runJob(ch, job, allowedPrompt(more), true);
       });
   }
 
