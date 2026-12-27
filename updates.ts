@@ -32,6 +32,7 @@ export type UpdateStatus = {
   latestVersion?: string; // the latest release's version
   commits?: string[]; // what's new: "abc1234 subject", newest first
   detail?: string; // the step, the error, or why updates are off
+  checkError?: string; // why the last check couldn't ask; the state still says what was known before it
   checkedAt?: number;
   auto: boolean;
 };
@@ -121,13 +122,28 @@ export function startUpdates(o: { notify: (s: UpdateStatus) => void; busy: () =>
   setInterval(maybeInstall, 30_000);
 }
 
+/**
+ * A check that couldn't ask (no network, GitHub down) isn't a failed update: the state goes back to what it was, so an
+ * update that's ready stays ready and no "Update failed" box appears. "Check for Updates…" shows `checkError`.
+ */
+function checkFailed(before: UpdateStatus, e: unknown) {
+  const why = (e as Error).message;
+  log(`check failed: ${why}`);
+  // A ready or waiting update may have started installing while we were asking: leave its state alone.
+  const held = before.state === "ready" || before.state === "waiting";
+  set({ ...(!held && { state: before.state, detail: before.detail }), checkError: why, checkedAt: Date.now() });
+}
+
+/** A download or a build that failed: the box says so, and its button tries again. */
+const updateFailed = (e: unknown) => set({ state: "failed", detail: (e as Error).message });
+
 /** Fetches the branch and works out what's new. With auto updates on, starts building it. */
 export function checkForUpdates(): Promise<void> {
   if (status.state === "off" || job) return job ?? Promise.resolve();
   if (from === "release") return checkRelease();
   job = (async () => {
-    const before = status.state;
-    if (before !== "ready" && before !== "waiting") set({ state: "checking", detail: undefined });
+    const was = status, before = was.state;
+    set({ checkError: undefined, ...(before !== "ready" && before !== "waiting" && { state: "checking", detail: undefined }) });
     try {
       if (!existsSync(join(SOURCE, ".git"))) await sh(["git", "clone", "--quiet", "--branch", branch, repo, SOURCE]);
       else {
@@ -145,10 +161,12 @@ export function checkForUpdates(): Promise<void> {
       }
       const commits = (await git("log", "--format=%h %s", "-n", "15", `${current}..${latest}`)).split("\n").filter(Boolean);
       if ((before === "ready" || before === "waiting") && status.latest === latest) return set({ checkedAt: Date.now() });
+      // Automatic updates don't build it again, so it stays failed, with its button.
+      if (auto && before === "failed" && failedBuild === latest) return set({ state: "failed", detail: was.detail, checkedAt: Date.now() });
       set({ state: "available", latest, commits, checkedAt: Date.now(), detail: undefined });
-      if (auto && failedBuild !== latest) await buildLatest();
+      if (auto && failedBuild !== latest) await buildLatest().catch(updateFailed);
     } catch (e) {
-      set({ state: "failed", detail: (e as Error).message, checkedAt: Date.now() });
+      checkFailed(was, e);
     }
   })().finally(() => (job = undefined));
   return job;
@@ -177,12 +195,19 @@ async function buildLatest() {
 
 /** "Update" on the page: build now if it isn't built, then install right away. */
 export async function applyUpdate(): Promise<string | undefined> {
+  log(`update requested (${status.state}${status.latest ? `, latest ${status.latest}` : ""})`);
   if (job) await job;
-  if (status.state === "failed" && !status.latest) await checkForUpdates();
-  if (status.state === "available" || (status.state === "failed" && status.latest)) {
-    job = (from === "release" ? getRelease() : buildLatest())
-      .catch((e) => set({ state: "failed", detail: (e as Error).message }))
-      .finally(() => (job = undefined));
+  // With nothing at hand (or after a failure, or from a page that still shows one) ask again, and act only on what the
+  // answer says. A build that failed before stays "failed" through the check while it's the latest: tried again here.
+  const retry = status.state === "failed";
+  if (retry || status.state === "idle") {
+    await checkForUpdates();
+    if (status.checkError) return `Couldn't check for updates: ${status.checkError}`;
+    // Nothing newer than what's running: nothing to install, and nothing wrong.
+    if (status.state === "idle" && !status.detail) return;
+  }
+  if (status.state === "available" || (retry && status.state === "failed")) {
+    job = (from === "release" ? getRelease() : buildLatest()).catch(updateFailed).finally(() => (job = undefined));
     await job;
   }
   if (status.state !== "ready" && status.state !== "waiting") return status.detail ?? "There's no update to install.";
@@ -247,6 +272,12 @@ function maybeRestart() {
  * The old build is kept in the data folder's `previous/`, to go back by hand.
  */
 async function install() {
+  // Whatever led here, the build already running is never installed over itself: that's a restart for nothing.
+  if (isRunning(fresh())) {
+    installNow = false;
+    log("not installing: that's the build already running");
+    return set({ state: "idle", detail: undefined });
+  }
   if (WIN) return installWindows();
   set({ state: "installing", detail: "restarting" });
   const next = fresh();
@@ -280,6 +311,19 @@ async function install() {
     log(`saving running work failed: ${(e as Error).message}`);
   }
   setTimeout(() => process.exit(RELAUNCH_EXIT), 300);
+}
+
+/** The build.json of an app folder (Harmonia.app, or the install folder on Windows). */
+const readBuild = (app: string): Build => JSON.parse(readFileSync(WIN ? join(app, "build.json") : join(app, "Contents", "Resources", "build.json"), "utf8"));
+
+/** A release is its version; a build from source is its commit. */
+function isRunning(next: string) {
+  try {
+    const got = readBuild(next);
+    return from === "release" ? got.version === build!.version : got.commit === build!.commit;
+  } catch {
+    return false; // not there or unreadable: the install says so
+  }
 }
 
 /** The files of an install, swapped in place. The old ones stay beside them as `<name>.old` until the next start. */
@@ -349,8 +393,8 @@ async function github(path: string): Promise<any> {
 
 function checkRelease(): Promise<void> {
   job = (async () => {
-    const before = status.state;
-    if (before !== "ready" && before !== "waiting") set({ state: "checking", detail: undefined });
+    const was = status, before = was.state;
+    set({ checkError: undefined, ...(before !== "ready" && before !== "waiting" && { state: "checking", detail: undefined }) });
     try {
       const rel: Release | undefined = await github("/releases/latest");
       if (!rel) return set({ state: "idle", checkedAt: Date.now(), detail: "No releases yet." });
@@ -367,10 +411,12 @@ function checkRelease(): Promise<void> {
       }
       // What's new: the release notes' bullet lines ("* Teammates text like people by @x in #12").
       const commits = (rel.body ?? "").split("\n").filter((l) => /^\s*[*-] /.test(l)).map((l) => l.replace(/^\s*[*-] /, "").replace(/ by @\S+ in \S+$/, "")).slice(0, 15);
+      // Automatic updates don't download it again, so it stays failed, with its button.
+      if (auto && before === "failed" && failedBuild === rel.tag_name) return set({ state: "failed", detail: was.detail, checkedAt: Date.now() });
       set({ state: "available", latest: rel.tag_name, latestVersion: v, commits: commits.length ? commits : [`${rel.tag_name}`], checkedAt: Date.now(), detail: undefined });
-      if (auto && failedBuild !== rel.tag_name) await getRelease(rel);
+      if (auto && failedBuild !== rel.tag_name) await getRelease(rel).catch(updateFailed);
     } catch (e) {
-      set({ state: "failed", detail: (e as Error).message, checkedAt: Date.now() });
+      checkFailed(was, e);
     }
   })().finally(() => (job = undefined));
   return job;
@@ -412,7 +458,7 @@ async function getRelease(rel?: Release) {
     else await sh(["ditto", "-x", "-k", zip, DOWNLOAD]);
     rmSync(zip);
     const next = fresh();
-    const got: Build = JSON.parse(readFileSync(WIN ? join(next, "build.json") : join(next, "Contents", "Resources", "build.json"), "utf8"));
+    const got = readBuild(next);
     if (got.version !== v) throw new Error(`the download is version ${got.version}, not ${v}`);
     if (!WIN) {
       // Files the app downloads itself aren't quarantined; clear it anyway, then sign the whole app again. With the

@@ -51,7 +51,11 @@ tools (`harmonia-server --job-tools`).
   (A helper that outlives the app can't do it: macOS ends everything an app
   started when it quits.) The chat list's footer shows an update while it's
   pending, with **Restart to update** to install it as soon as nobody's
-  working. Harmonia → Check for Updates… checks now. A build without a
+  working. Harmonia → Check for Updates… checks now, and says when it couldn't
+  ask GitHub; a check that fails on its own shows nothing, and an update that's
+  ready stays ready. "Update failed" means a download, build or install failed:
+  **Try again** checks again first, and only installs something newer than the
+  running build. A build without a
   version (made from source) counts as older than any release.
   `settings.json`: `updateRepo` (`owner/name`),
   `autoUpdate: false` to only
@@ -59,7 +63,7 @@ tools (`harmonia-server --job-tools`).
   instead (`updateBranch`): the app then fetches them into its own clone
   (`source/` in the data folder) and builds them there with `build.sh`, which
   needs git, bun and Xcode's command line tools. Log: `update.log` in the data
-  folder.
+  folder (failed checks and update requests are in it too).
 - **After a code change:** run `build.sh --install` again and reopen the app,
   or tag a release and let the app update itself. The old build goes to the
   Trash. (A build from source updates itself to the next release, unless

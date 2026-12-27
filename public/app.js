@@ -471,8 +471,9 @@
       const u = await api("/api/update/check", {});
       renderUpdate(u);
       if (u.state === "off") toast(u.detail || "Updates are off.");
+      else if (u.checkError) toast(`Couldn't check for updates: ${u.checkError}`);
       else if (u.state === "idle") toast(u.detail ? `${u.detail} (running ${u.version ? `version ${u.version}` : short(u.current)})` : `Harmonia is up to date (${u.version ? `version ${u.version}` : short(u.current)}).`);
-      else if (u.state === "failed") toast(`Couldn't check for updates: ${u.detail}`);
+      else if (u.state === "failed") toast(`Update failed: ${u.detail}`);
     } catch (err) {
       toast(err.message);
     }
