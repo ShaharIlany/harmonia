@@ -1101,8 +1101,7 @@ export class Team {
     const key = `${ch.id}:${jobId}`;
     const run = this.jobRuns.get(key);
     if (!run) {
-      // Continued now, it would run twice on one session once the card is allowed.
-      if (job.status === "blocked")
+      if (job.status === "blocked" || this.waitsOnCard(ch, job))
         return `Not delivered: job ${jobId} is waiting for ${USER_NAME}'s decision on a permission card. Wait for that, and don't continue the job meanwhile: once allowed, it runs again and you can message it.`;
       return `Not delivered: job ${jobId} isn't running (${job.status}). To give it this, use start_job with continue_job "${jobId}".`;
     }
@@ -1166,12 +1165,23 @@ export class Team {
     this.startJob(ch, agentId, { title, brief: text, feedback: true }, prompt);
   }
 
+  /**
+   * True while a permission card of this job, or of one that shares its session, has no answer. Allowing it runs the
+   * session again, so continuing the job before that would put two runs on one session.
+   */
+  private waitsOnCard(ch: Channel, job: Job) {
+    const ids = new Set(ch.jobs.filter((j) => j.sessionId === job.sessionId).map((j) => j.id));
+    return (messages.get(ch.id) ?? []).some((m) => m.meta?.permission?.status === "pending" && ids.has(m.meta.permission.jobId ?? ""));
+  }
+
   /** `prompt` is what the job is told when it differs from the brief shown on its card (feedback jobs). */
   private startJob(ch: Channel, agentId: string, input: { title: string; brief: string; done_when?: string; approved_actions?: string[]; continue_job?: string; feedback?: boolean; model?: string }, prompt?: string): string {
     if (input.model && !JOB_MODELS.includes(input.model)) return `There's no model "${input.model}" for a job: use ${JOB_MODELS.map((m) => `"${m}"`).join(" or ")}.`;
     const prev = input.continue_job ? ch.jobs.find((j) => j.id === input.continue_job && j.agentId === agentId && j.kind === "job") : undefined;
     if (input.continue_job && !prev) return `There's no job ${input.continue_job} of yours to continue.`;
     if (prev?.status === "running") return `Job ${prev.id} is still running.`;
+    if (prev && this.waitsOnCard(ch, prev))
+      return `Not started: job ${prev.id} has a permission card that ${USER_NAME} hasn't answered yet. Wait for that: if it's allowed, the job carries on by itself, and after either answer you can continue it.`;
     // The teammate's pick; else a continued job's own (switching makes it re-read its whole session); else the agent file's.
     const legacySmall = !input.model && prev?.size === "small";
     const model = input.model ?? prev?.model ?? (legacySmall ? undefined : jobModelOf(agentId));
@@ -1294,7 +1304,11 @@ export class Team {
           // First, so it isn't what gets cut from a long report in the chat.
           const unfinished = (job.messages ?? []).filter((m) => cut.messages.includes(m.id));
           const when = unfinished.length ? `before it finished with ${unfinished.length === 1 ? "this message" : "these messages"}: ${quoted(unfinished)}` : "in a later turn";
-          text = `**Not finished:** after the answer below, the job ${stopped ? "was stopped" : "failed"} ${when}.${stopped ? "" : `\nThe error: ${cut.error}`}\n\n${r.text}`;
+          const errors = [...cut.errors, ...(cut.exit === undefined || stopped ? [] : [cut.exit])]; // stopped, the exit is no error
+          text = [
+            `**Not finished:** the job ${stopped ? "was stopped" : "failed"} ${when}.${r.text ? " What it did answer is below." : ""}${errors.map((e) => `\nThe error: ${e}`).join("")}`,
+            ...(r.text ? [r.text] : []),
+          ].join("\n\n");
         }
         job.report = r.leftRunning
           ? `${text}\n\n_Harmonia closed this job ${Math.round((r.closedAfter ?? 0) / 60_000)} min after this report, because something it started was still running: ${r.leftRunning.join(", ")}. It's stopped now._`

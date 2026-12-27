@@ -82,10 +82,12 @@ test("the transcript shows a message that arrived mid-turn, and not Claude Code'
 
 // The fake claude: a turn is 5 steps of 100 ms, it reads messages between steps, answers, and takes a queued message as a
 // new turn. It exits as soon as its input closes, so a message still queued then is lost. The file "mode" in its folder
-// says how it behaves: "late…" answers before it reads a message, and what follows is how the message's turn ends.
+// says how it behaves: "late…" answers before it reads a message, and what follows is how the message's turn ends (only
+// the first message's: a second one gets a good turn). "denied…" is refused a tool in its first turn.
 const FAKE = `#!${process.execPath}
 import { existsSync, readFileSync, writeSync } from "node:fs";
-const mode = existsSync("mode") ? readFileSync("mode", "utf8") : "";
+const said = existsSync("mode") ? readFileSync("mode", "utf8") : "";
+const denied = said.startsWith("denied"), mode = said.replace(/^denied,? ?/, "");
 const out = (o) => writeSync(1, JSON.stringify(o) + "\\n");
 const die = (why) => { writeSync(2, why); process.exit(1); };
 const forever = () => new Promise(() => setInterval(() => {}, 1000));
@@ -103,14 +105,15 @@ for (let turn = 1; ; turn++) {
   out({ type: "system", subtype: "init" });
   take(1);
   if (mode === "deaf") await forever();
-  if (turn === 2 && mode === "late, crash") die("it crashed");
+  if (turn === 2 && (mode === "late, crash" || mode === "late, silent, crash")) die("it crashed");
   if (turn === 2 && mode === "late, hang") await forever();
   if (turn === 2 && mode === "late, limit") out({ type: "result", subtype: "success", is_error: true, result: "You've hit your session limit" });
   else {
     if (late && turn === 1) await next();
     for (let i = 0; i < 5; i++) { await Bun.sleep(100); if (!late) take(); }
     out({ type: "assistant", message: { content: [{ type: "text", text: "answer" }] } });
-    out({ type: "result", result: "read: " + got.splice(0).join(" + "), total_cost_usd: 0.01, usage: {} });
+    out({ type: "result", result: mode === "late, silent, crash" ? "" : "read: " + got.splice(0).join(" + "), total_cost_usd: 0.01, usage: {},
+      permission_denials: denied && turn === 1 ? [{ tool_name: "Bash", tool_input: { command: "bun test" } }] : [] });
     if (mode === "late, crash unread") die("it crashed");
   }
 }
@@ -205,6 +208,70 @@ for (const [mode, error, read] of [
     }
     expect(r.told).toContain('Your job j1 "Work" failed.');
   }, 20_000);
+
+fakeTest("a message's turn that failed is reported, even if the next message's turn works", async () => {
+  const r = await withFake(`
+    mode("late, limit");
+    const team = newTeam();
+    team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+    const job = ch.jobs[0];
+    tell(team, { job_id: "j1", text: "use port 5000" });
+    tell(team, { job_id: "j1", text: "and no tests" });
+    await until(() => job.status !== "running");
+    return { status: job.status, report: job.report, told: told(team) };
+  `);
+  expect(r.status).toBe("failed");
+  for (const text of [r.report, r.told]) {
+    expect(text).toContain("The error: You've hit your session limit");
+    expect(text).toContain('before it finished with this message: "use port 5000".');
+    expect(text).toContain("and no tests"); // the second one's answer
+  }
+}, 20_000);
+
+fakeTest("a job whose answer had no text, and whose message's turn crashes, is failed too", async () => {
+  const r = await cutOff("late, silent, crash");
+  expect(r.status).toBe("failed");
+  expect(r.report).toBe('**Not finished:** the job failed before it finished with this message: "use port 5000".\nThe error: it crashed');
+  expect(r.told).toContain("The error: it crashed");
+}, 20_000);
+
+for (const [mode, status] of [["denied", "blocked"], ["denied, late, crash", "failed"]] as const)
+  fakeTest(`a job can't be continued while its permission card waits, and can after that (${status})`, async () => {
+    const r = await withFake(`
+      mode(${JSON.stringify(mode)});
+      const team = newTeam();
+      const { messages } = await load("store.ts");
+      team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+      const job = ch.jobs[0];
+      if (${mode !== "denied"}) tell(team, { job_id: "j1", text: "use port 5000" });
+      await until(() => job.status !== "running");
+      const status = job.status;
+      const again = () => tell(team, { title: "More", brief: "go on", done_when: "done", approved_actions: ["none"], continue_job: "j1" }, "start_job");
+      const early = again(), message = tell(team, { job_id: "j1", text: "x" }), jobs = ch.jobs.length;
+      mode("");
+      team.decide(ch, messages.get(ch.id).find((m) => m.meta?.permission).id, "once");
+      const allowed = job.status;
+      await until(() => job.status !== "running");
+      const late = again();
+      await until(() => ch.jobs.at(-1).status !== "running");
+      return { status, early, message, jobs, allowed, ended: job.status, report: job.report, late, sameSession: ch.jobs[1]?.sessionId === job.sessionId, last: ch.jobs.at(-1).status };
+    `);
+    expect(r).toMatchObject({ status, jobs: 1, allowed: "running", ended: "done", sameSession: true, last: "done" });
+    expect(r.early).toContain("Not started: job j1 has a permission card that Alex hasn't answered yet. Wait for that");
+    expect(r.message).toContain("Wait for that");
+    expect(r.report).toContain("Alex allowed Bash(bun test"); // Allow itself carries the job on
+    expect(r.late).toContain("Started job j2");
+  }, 20_000);
+
+test("a waiting card also holds back the other jobs on its session", () => {
+  const c = createChannel("shared-session", tmp);
+  const job = { kind: "job", agentId: "elliot", title: "Work", brief: "x", startedAt: 0, cost: 0, allowed: [], sessionId: "s1" } as const;
+  c.jobs.push({ ...job, allowed: [], id: "j1", status: "done" }, { ...job, allowed: [], id: "j2", status: "blocked" });
+  c.nextJob = 3;
+  team.post(c, { author: "elliot", kind: "permission", text: "", meta: { permission: { agentId: "elliot", jobId: "j2", tool: "Bash", rule: "Bash(ls)", summary: "ls", status: "pending" } } });
+  expect(team.startJob(c, "elliot", { title: "More", brief: "go on", continue_job: "j1" })).toContain("Not started");
+  expect(c.jobs.length).toBe(2);
+});
 
 fakeTest("a job stopped in its message's turn, after the answer, is stopped, and its teammate is told", async () => {
   const r = await cutOff("late, hang", true);

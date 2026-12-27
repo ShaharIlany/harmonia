@@ -28,10 +28,11 @@ export type RunResult = {
   denials: Denial[];
   answered?: boolean; // it gave its answer, even if it was stopped or closed after that
   /**
-   * It answered, but a later turn (for a message, or a background task that ended) didn't end in a good result: why, and
-   * the ids of the messages it hadn't finished.
+   * It ended a turn well, but another one (for a message, or a background task that ended) didn't end in a good result:
+   * the errors those turns gave, how the run itself ended if that was in the middle of one, and the ids of the messages
+   * it hadn't finished.
    */
-  cutOff?: { error: string; messages: string[] };
+  cutOff?: { errors: string[]; exit?: string; messages: string[] };
   leftRunning?: string[]; // closed after its answer because of these background tasks, still running
   closedAfter?: number; // with leftRunning: how long after its answer it was closed (ms)
 };
@@ -315,7 +316,9 @@ export function runAgent(o: RunOptions): Run {
     let answered = false; // and not woken since
     let midTurn = false; // a turn has started, and its result isn't in
     let turnError: string | undefined; // the last turn's, when it ended in an error
-    let readThisTurn: string[] = []; // messages read since the last good result
+    let readThisTurn: string[] = []; // messages read since the last result
+    let good = false; // a turn ended in a good result, even one without text
+    const failed = { errors: [] as string[], messages: [] as string[] }; // turns with a message that ended in an error, whatever came after
     let leftRunning: string[] | undefined;
     let closedAfter = 0;
     let lastText = "";
@@ -390,7 +393,12 @@ export function runAgent(o: RunOptions): Run {
           const text = String(ev.result ?? "").trim();
           if (text && !ev.is_error && !answers.includes(text)) answers.push(text);
           turnError = ev.is_error ? text || (ev.errors ?? []).join("\n") || String(ev.subtype ?? "error") : undefined;
-          if (!ev.is_error) readThisTurn = [];
+          if (!ev.is_error) good = true;
+          else if (readThisTurn.length) {
+            failed.errors.push(turnError!);
+            failed.messages.push(...readThisTurn);
+          }
+          readThisTurn = [];
           for (const d of ev.permission_denials ?? []) {
             const rule = ruleFor(d.tool_name, d.tool_input);
             denials.set(rule, { tool: d.tool_name, rule, summary: describeTool(d.tool_name, d.tool_input) });
@@ -418,12 +426,13 @@ export function runAgent(o: RunOptions): Run {
     const exitError = async () => (await new Response(proc.stderr).text()).trim() || `claude exited with code ${proc.exitCode}`;
     if (!final) return { text: await exitError(), sessionId, isError: true, denials: [] };
     // It ended in the middle of a turn, or with a message still waiting for one.
-    if (midTurn) turnError = await exitError();
-    else if (unread.size) turnError ??= await exitError();
+    const exit = midTurn || (unread.size && turnError === undefined) ? await exitError() : undefined;
+    const errors = [...new Set([...failed.errors, ...(turnError !== undefined && !midTurn ? [turnError] : [])])];
+    const cutOff = good && (errors.length || exit !== undefined) ? { errors, exit, messages: [...failed.messages, ...readThisTurn, ...unread] } : undefined;
     const u = final.usage ?? {};
     const inputTotal = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
     return {
-      text: answers.length ? answers.join("\n\n") : String(final.result ?? lastText ?? "").trim(),
+      text: answers.length || cutOff ? answers.join("\n\n") : String(final.result ?? lastText ?? "").trim(),
       sessionId: final.session_id ?? sessionId,
       isError: !answers.length && !!final.is_error,
       cost: runCost(final.session_id ?? sessionId, final.total_cost_usd, o.resume),
@@ -436,7 +445,7 @@ export function runAgent(o: RunOptions): Run {
       firstInput,
       denials: [...denials.values()],
       answered: answers.length > 0,
-      ...(answers.length > 0 && turnError !== undefined && { cutOff: { error: turnError, messages: [...readThisTurn, ...unread] } }),
+      ...(cutOff && { cutOff }),
       ...(leftRunning && { leftRunning, closedAfter }),
     };
   })();
