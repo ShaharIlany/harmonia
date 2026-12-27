@@ -41,9 +41,12 @@ job waits on a permission card, waits for your decision). If a job
 ends before reading one, the teammate is told that too. A message that arrives
 while the job writes its answer gets a turn of its own; if that turn fails or is
 stopped, so is the job, even if a later message's turn works, and the report has
-the answer, the error and the unfinished message. While a job's permission card
+the answer, the error and the unfinished message. The same goes for the brief's
+own turn. While a job's permission card
 waits for your decision, the job can't be continued either (`continue_job`):
-Allow runs it again by itself. (Jobs run with
+Allow runs it again by itself. If you allow a second card while the job runs, it
+runs once more with that when the current run ends; if you deny one, it keeps
+running without it. A session never has two runs at once. (Jobs run with
 `--input-format stream-json`, and Harmonia closes their stdin at the answer.)
 
 **Job transcript.** The Transcript button on a job card (or in the Sessions panel)
@@ -217,7 +220,8 @@ Jobs and memories stay.
   after the answer (`HARMONIA_LINGER_MINUTES`) for commands without one. Then
   it closes the job with that answer and stops what it started, and the
   report says so. A background command that ends sooner wakes the job for
-  another turn, and that answer adds to the report. The job rules tell
+  another turn, and that answer adds to the report; if that turn fails, the job
+  is still done, with a note about the error above its answer. The job rules tell
   teammates never to end a turn to wait for something, since a turn's end is
   the job's report. Stopping a job that has already answered counts as done
   (unless it was back at work on another turn: then it's stopped): the

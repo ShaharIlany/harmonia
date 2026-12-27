@@ -83,19 +83,25 @@ test("the transcript shows a message that arrived mid-turn, and not Claude Code'
 // The fake claude: a turn is 5 steps of 100 ms, it reads messages between steps, answers, and takes a queued message as a
 // new turn. It exits as soon as its input closes, so a message still queued then is lost. The file "mode" in its folder
 // says how it behaves: "late…" answers before it reads a message, and what follows is how the message's turn ends (only
-// the first message's: a second one gets a good turn). "denied…" is refused a tool in its first turn.
+// the first message's: a second one gets a good turn). "wake…" answers, and a background task then wakes it for a turn
+// that fails. "brief limit": the brief's own turn fails. "denied…" is refused a tool in its first turn, "denied both…"
+// two and "denied second…" only the other one. The file "runs" gets a + when it starts and a - when it ends.
 const FAKE = `#!${process.execPath}
-import { existsSync, readFileSync, writeSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeSync } from "node:fs";
+appendFileSync("runs", "+");
+process.on("exit", () => appendFileSync("runs", "-"));
 const said = existsSync("mode") ? readFileSync("mode", "utf8") : "";
-const denied = said.startsWith("denied"), mode = said.replace(/^denied,? ?/, "");
+const deny = said.match(/^denied( both| second)?(, )?/), mode = said.replace(deny?.[0] ?? "", "");
+const denied = !deny ? [] : deny[1] === " both" ? ["bun test", "git push"] : deny[1] ? ["git push"] : ["bun test"];
+const limit = { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit" };
 const out = (o) => writeSync(1, JSON.stringify(o) + "\\n");
 const die = (why) => { writeSync(2, why); process.exit(1); };
 const forever = () => new Promise(() => setInterval(() => {}, 1000));
 if (mode === "no session" && process.argv.includes("--resume")) die("No conversation found with session ID: x");
 if (mode === "startup crash") die("could not start");
 if (mode === "silent") await forever();
-const queue = [];
-(async () => { let b = ""; for await (const c of Bun.stdin.stream()) { b += new TextDecoder().decode(c); let n; while ((n = b.indexOf("\\n")) >= 0) { queue.push(JSON.parse(b.slice(0, n))); b = b.slice(n + 1); } } if (mode !== "stays open") process.exit(0); })();
+const queue = [], wake = mode.startsWith("wake");
+(async () => { let b = ""; for await (const c of Bun.stdin.stream()) { b += new TextDecoder().decode(c); let n; while ((n = b.indexOf("\\n")) >= 0) { queue.push(JSON.parse(b.slice(0, n))); b = b.slice(n + 1); } } if (mode !== "stays open" && !wake) process.exit(0); })();
 const next = async () => { while (!queue.length) await Bun.sleep(10); };
 const got = [];
 const take = (n = Infinity) => { for (const m of queue.splice(0, n)) { got.push(m.message.content); out({ ...m, isReplay: true }); } };
@@ -107,13 +113,21 @@ for (let turn = 1; ; turn++) {
   if (mode === "deaf") await forever();
   if (turn === 2 && (mode === "late, crash" || mode === "late, silent, crash")) die("it crashed");
   if (turn === 2 && mode === "late, hang") await forever();
-  if (turn === 2 && mode === "late, limit") out({ type: "result", subtype: "success", is_error: true, result: "You've hit your session limit" });
+  if (turn === 2 && mode === "late, limit") out(limit);
+  else if (turn === 1 && mode === "brief limit") { await next(); got.length = 0; out(limit); }
   else {
     if (late && turn === 1) await next();
     for (let i = 0; i < 5; i++) { await Bun.sleep(100); if (!late) take(); }
     out({ type: "assistant", message: { content: [{ type: "text", text: "answer" }] } });
-    out({ type: "result", result: mode === "late, silent, crash" ? "" : "read: " + got.splice(0).join(" + "), total_cost_usd: 0.01, usage: {},
-      permission_denials: denied && turn === 1 ? [{ tool_name: "Bash", tool_input: { command: "bun test" } }] : [] });
+    out({ type: "result", result: mode.includes("silent") ? "" : "read: " + got.splice(0).join(" + "), total_cost_usd: 0.01, usage: {},
+      permission_denials: turn === 1 ? denied.map((command) => ({ tool_name: "Bash", tool_input: { command } })) : [] });
+    if (wake) {
+      out({ type: "system", subtype: "init" });
+      if (mode.endsWith("crash")) die("it crashed");
+      if (mode.endsWith("hang")) await forever();
+      out(limit);
+      process.exit(0);
+    }
     if (mode === "late, crash unread") die("it crashed");
   }
 }
@@ -228,6 +242,41 @@ fakeTest("a message's turn that failed is reported, even if the next message's t
   }
 }, 20_000);
 
+fakeTest("the brief's own turn failing is reported, even if a message's turn then works", async () => {
+  const r = await cutOff("brief limit");
+  expect(r.status).toBe("failed");
+  for (const text of [r.report, r.told]) {
+    expect(text).toContain("the job failed before it finished with its brief. What it did answer is below.\nThe error: You've hit your session limit");
+    expect(text).toContain("use port 5000"); // the message's answer
+  }
+}, 20_000);
+
+/** A job that answers, gets no message, and is woken by a background task for a turn that ends as `mode` says. */
+const woken = (mode: string, stop = false) => withFake(`
+  mode(${JSON.stringify(mode)});
+  const team = newTeam();
+  team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+  const job = ch.jobs[0];
+  if (${stop}) { await until(() => job.activity === "back at work"); tell(team, { job_id: "j1" }, "stop_job"); }
+  await until(() => job.status !== "running");
+  return { status: job.status, report: job.report, told: told(team) };
+`);
+
+for (const [mode, error] of [["wake, crash", "it crashed"], ["wake, limit", "You've hit your session limit"]] as const)
+  fakeTest(`a job that has answered stays done, with a note, when a background task's wake fails (${mode})`, async () => {
+    const r = await woken(mode);
+    expect(r.status).toBe("done");
+    expect(r.report).toStartWith(`**Note:** after the answer below, a background task woke the job, and that turn failed: ${error}\n\nread: `);
+    expect(r.told).toContain('Your job j1 "Work" finished.');
+    expect(r.told).toContain(error);
+  }, 20_000);
+
+fakeTest("a job stopped while a background task's wake is at work is stopped", async () => {
+  const r = await woken("wake, hang", true);
+  expect(r.status).toBe("stopped");
+  expect(r.report).toContain("**Not finished:** the job was stopped in a later turn.");
+}, 20_000);
+
 fakeTest("a job whose answer had no text, and whose message's turn crashes, is failed too", async () => {
   const r = await cutOff("late, silent, crash");
   expect(r.status).toBe("failed");
@@ -262,6 +311,116 @@ for (const [mode, status] of [["denied", "blocked"], ["denied, late, crash", "fa
     expect(r.report).toContain("Alex allowed Bash(bun test"); // Allow itself carries the job on
     expect(r.late).toContain("Started job j2");
   }, 20_000);
+
+fakeTest("a job that gave no answer, and whose background task's wake fails, is failed", async () => {
+  const r = await woken("wake, silent, crash");
+  expect(r.status).toBe("failed");
+  expect(r.report).toBe("**Not finished:** the job failed in a later turn.\nThe error: it crashed");
+}, 20_000);
+
+/** A job refused two tools, so two cards wait; `then` goes on from there. */
+const twoCards = (then: string) => withFake(`
+  const { readFileSync } = await import("node:fs");
+  const { messages } = await load("store.ts");
+  const cards = () => messages.get(ch.id).filter((m) => m.meta?.permission);
+  const runs = () => readFileSync(dir + "/runs", "utf8");
+  const again = () => tell(team, { title: "More", brief: "go on", done_when: "done", approved_actions: ["none"], continue_job: "j1" }, "start_job");
+  mode("denied both");
+  let team = newTeam();
+  team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+  const job = ch.jobs[0];
+  await until(() => job.status !== "running");
+  const decide = (i, d) => team.decide(ch, cards()[i].id, d);
+  ${then}
+`);
+
+fakeTest("two allowed cards run the job once at a time, and the second approval still reaches it", async () => {
+  const r = await twoCards(`
+    mode("denied second"); // the run after the first card is still refused the other tool
+    decide(0, "once");
+    await until(() => runs() === "+-+");
+    mode("");
+    decide(1, "once");
+    await until(() => runs().length >= 6 && job.status !== "running");
+    return { runs: runs(), cards: cards().length, status: job.status, report: job.report, told: told(team) };
+  `);
+  expect(r).toMatchObject({ runs: "+-+-+-", cards: 2, status: "done" });
+  expect(r.report).toContain("Alex allowed Bash(git push)");
+  expect(r.told).toContain("Alex allowed Bash(git push) meanwhile, so it's running again");
+}, 20_000);
+
+fakeTest("a card denied while its job runs leaves it running, and it can't be continued next to that", async () => {
+  const r = await twoCards(`
+    mode("");
+    decide(0, "once");
+    await until(() => runs() === "+-+");
+    decide(1, "denied");
+    const status = job.status, early = again();
+    await until(() => job.status !== "running" && runs().length === 4);
+    return { status, early, ended: job.status, runs: runs(), told: told(team) };
+  `);
+  expect(r).toMatchObject({ status: "running", early: "Job j1 is still running.", ended: "done", runs: "+-+-" });
+  expect(r.told).toContain('denied Bash(git push). Job j1 "Work" is still running');
+}, 20_000);
+
+fakeTest("a job stopped before a second approval reached it doesn't start again, and its teammate is told", async () => {
+  const r = await twoCards(`
+    mode("deaf");
+    decide(0, "once");
+    await until(() => runs() === "+-+");
+    decide(1, "once");
+    tell(team, { job_id: "j1" }, "stop_job");
+    await until(() => job.status !== "running");
+    await Bun.sleep(300);
+    return { status: job.status, plus: runs().split("+").length - 1, allowed: job.allowed, told: told(team) };
+  `);
+  expect(r).toMatchObject({ status: "stopped", plus: 2, allowed: ["Bash(bun test)", "Bash(git push)"] });
+  expect(r.told).toContain("Alex allowed Bash(git push) before job j1");
+}, 20_000);
+
+fakeTest("a second approval survives a restart", async () => {
+  const r = await twoCards(`
+    mode("deaf");
+    decide(0, "once");
+    await until(() => runs() === "+-+");
+    decide(1, "once");
+    const live = [...team.jobRuns.values()].map((r) => r.done);
+    team.closeForRestart();
+    await Promise.all(live);
+    job.status = "stopped"; // as store.ts does when it loads
+    mode("");
+    team = newTeam();
+    team.resumeAfterRestart();
+    await until(() => job.status !== "running" && runs().endsWith("+-+-"));
+    return { status: job.status, report: job.report };
+  `);
+  expect(r.status).toBe("done");
+  expect(r.report).toContain("Alex allowed Bash(git push)");
+}, 20_000);
+
+fakeTest("a denied job can be continued once its cards are answered", async () => {
+  const r = await twoCards(`
+    mode("");
+    decide(0, "denied");
+    const one = again();
+    decide(1, "denied");
+    const status = job.status, both = again();
+    await until(() => ch.jobs.at(-1).status !== "running");
+    return { one, status, both, runs: runs(), sameSession: ch.jobs[1]?.sessionId === job.sessionId, last: ch.jobs.at(-1).status };
+  `);
+  expect(r).toMatchObject({ status: "stopped", runs: "+-+-", sameSession: true, last: "done" });
+  expect(r.one).toContain("Not started: job j1 has a permission card");
+  expect(r.both).toContain("Started job j2");
+}, 20_000);
+
+test("a session with a running job takes no second one", () => {
+  const c = createChannel("busy-session", tmp);
+  const job = { kind: "job", agentId: "elliot", title: "Work", brief: "x", startedAt: 0, cost: 0, sessionId: "s2" } as const;
+  c.jobs.push({ ...job, allowed: [], id: "j1", status: "done" }, { ...job, allowed: [], id: "j2", status: "running" });
+  c.nextJob = 3;
+  expect(team.startJob(c, "elliot", { title: "More", brief: "go on", continue_job: "j1" })).toBe("Job j2 is still running on that session.");
+  expect(c.jobs.length).toBe(2);
+});
 
 test("a waiting card also holds back the other jobs on its session", () => {
   const c = createChannel("shared-session", tmp);
