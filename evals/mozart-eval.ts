@@ -14,7 +14,7 @@ process.env.HARMONIA_USER = "Alex";
 process.env.HARMONIA_DATA ??= mkdtempSync(join(tmpdir(), "harmonia-eval-"));
 delete process.env.HARMONIA_STUB;
 
-const { mozartMode, mozartPrompt, mozartUserPrompt, parseDecision } = await import("../mozart");
+const { mozartMode, mozartPrompt, mozartUserPrompt, parseDecision, settle } = await import("../mozart");
 const { runAgent } = await import("../runner");
 const { MOZART_DIR } = await import("../paths");
 const { ROSTER, USER_NAME, nameOf } = await import("../roster");
@@ -25,6 +25,7 @@ type Case = {
   latest: { author: string; text: string }; // "user" or a teammate id
   waitingOn?: string;
   addressed?: string[];
+  working?: string[]; // teammates with a job running in the channel
   /** `answer`: the teammates that answer. `answerAnyOf`: other sets that also pass. `react`: who reacts, any allowed emoji. */
   expect: { answer: string[]; answerAnyOf?: string[][]; react?: string[] };
 };
@@ -44,7 +45,7 @@ const chosen = only ? cases.filter((c) => c.name.toLowerCase().includes(only)) :
 const ch = { name: "general" } as any; // mozartPrompt only reads the channel's name
 
 for (const c of cases) {
-  for (const id of [...c.expect.answer, ...(c.expect.answerAnyOf ?? []).flat(), ...(c.expect.react ?? []), ...(c.addressed ?? []), ...(c.waitingOn ? [c.waitingOn] : [])])
+  for (const id of [...c.expect.answer, ...(c.expect.answerAnyOf ?? []).flat(), ...(c.expect.react ?? []), ...(c.addressed ?? []), ...(c.working ?? []), ...(c.waitingOn ? [c.waitingOn] : [])])
     if (!ROSTER.some((r) => r.id === id)) throw new Error(`"${c.name}": ${id} isn't a teammate`);
 }
 
@@ -58,6 +59,7 @@ const userPrompt = (c: Case) =>
     text: c.latest.text,
     waitingOn: c.waitingOn,
     addressed: c.addressed,
+    working: c.working,
   });
 
 if (flag("--dry")) {
@@ -90,12 +92,9 @@ async function ask(c: Case): Promise<Outcome> {
   const d = r.isError ? undefined : parseDecision(r.text);
   if (!d) return { c, ok: false, got: `(no usable answer) ${String(r.text).slice(0, 120)}`, why: "" };
 
-  // What `decide` does with the answer: only your messages get reactions, the author never answers its own message,
-  // and a message that names its teammates goes to them unless they react.
-  const react = c.latest.author === "user" ? d.react.filter((x) => !c.addressed?.length || c.addressed.includes(x.by)) : [];
-  const reacts = (id: string) => react.some((x) => x.by === id);
-  const to = c.addressed?.length ? c.addressed.filter((id) => !reacts(id)) : d.to.filter((id) => id !== c.latest.author && !reacts(id));
-
+  // What `decide` does with the answer.
+  const asked = c.addressed?.length ? c.addressed.filter((id) => id === c.waitingOn) : c.waitingOn ? [c.waitingOn] : [];
+  const { to, react } = settle(d, { author: c.latest.author, addressed: c.addressed, working: c.working ?? [], asked });
   const answerOk = [c.expect.answer, ...(c.expect.answerAnyOf ?? [])].some((set) => same(set, to));
   const reactOk = same(c.expect.react ?? [], react.map((x) => x.by)) && react.every((x) => ALLOWED_EMOJI.includes(x.emoji));
   const got = `answer: ${list(to)}${react.length ? `; react: ${react.map((x) => `${x.by} ${x.emoji}`).join(", ")}` : ""}`;

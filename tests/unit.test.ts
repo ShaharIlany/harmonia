@@ -1,7 +1,7 @@
 // Unit tests for the pure functions. tests/setup.ts (the bunfig preload) points the data folder and home at temp
 // folders before these modules load.
 import { afterAll, describe, expect, test } from "bun:test";
-import { decide, fallback, onlyFiles, parseDecision } from "../mozart";
+import { decide, fallback, onlyFiles, parseDecision, settle } from "../mozart";
 import { markedPick, mightAskSeveral, parseSplit } from "../ask-split";
 import { addressedAtStart, handoffs, mentions } from "../roster";
 import { bubbles, etaWarning, parseTask, readEta } from "../team";
@@ -160,6 +160,52 @@ describe("decide for a message that is only a file", () => {
   test("after a message with a stored route goes where it went", async () => {
     const prev = { ...msg("user", "what now?"), meta: { routedTo: ["sherlock"] } };
     expect(await route([msg("elliot", "done"), prev, shot()])).toEqual(["sherlock"]);
+  });
+});
+
+describe("a teammate with a job running never only reacts", () => {
+  const like = (...ids: string[]) => ({ to: [], react: ids.map((by) => ({ by, emoji: "👍" })) });
+  test("the one Mozart picked for the reaction gets the turn", () => {
+    expect(settle(like("murphy"), { author: "user", working: ["murphy"] })).toEqual({ to: ["murphy"], react: [] });
+  });
+  test("the one your message names gets the turn", () => {
+    expect(settle(like("murphy"), { author: "user", addressed: ["murphy"], working: ["murphy"] })).toEqual({ to: ["murphy"], react: [] });
+  });
+  test("without a job it reacts", () => {
+    expect(settle(like("murphy"), { author: "user", addressed: ["murphy"], working: [] })).toEqual({ to: [], react: like("murphy").react });
+  });
+  test("someone else's job wakes nobody", () => {
+    expect(settle(like("elliot"), { author: "user", working: ["murphy"] })).toEqual({ to: [], react: like("elliot").react });
+  });
+  test("a teammate's message wakes nobody for it", () => {
+    expect(settle(like("murphy"), { author: "elliot", working: ["murphy"] })).toEqual({ to: [], react: [] });
+  });
+  test("decide reads the channel's running jobs", async () => {
+    const before = process.env.HARMONIA_STUB;
+    process.env.HARMONIA_STUB = "1";
+    const all = [msg("user", "Murphy, thanks")];
+    const route = async (status: string) => {
+      const ch = { id: "c", name: "c", jobs: [{ agentId: "murphy", status }] } as any;
+      const d = await decide({ ch, all, msg: all[0], line: (m) => m.text, addressed: ["murphy"] });
+      return { to: d.to, react: d.react.map((r) => r.by) };
+    };
+    try {
+      expect(await route("running")).toEqual({ to: ["murphy"], react: [] });
+      expect(await route("done")).toEqual({ to: [], react: ["murphy"] });
+    } finally {
+      if (before === undefined) delete process.env.HARMONIA_STUB;
+      else process.env.HARMONIA_STUB = before;
+    }
+  });
+});
+
+describe("a teammate you're answering never only reacts", () => {
+  const like = { to: [], react: [{ by: "elliot", emoji: "👍" }] };
+  test("a 👍 to \"fix it on the same pr\" still gives Elliot the turn", () => {
+    expect(settle(like, { author: "user", asked: ["elliot"], working: [] })).toEqual({ to: ["elliot"], react: [] });
+  });
+  test("even when Mozart picked nobody", () => {
+    expect(settle({ to: [], react: [] }, { author: "user", asked: ["elliot"], working: [] })).toEqual({ to: ["elliot"], react: [] });
   });
 });
 

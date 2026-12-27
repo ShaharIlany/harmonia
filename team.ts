@@ -340,6 +340,8 @@ export class Team {
       ...(from.slack && { slack: from.slack }),
     };
     const msg = this.post(ch, { author: "user", text, ...(Object.keys(meta).length && { meta }) });
+    // Read before your reply closes the question it answers.
+    const asking = new Set(openAsks(messages.get(ch.id) ?? []).map((m) => m.author));
     if (target) this.setAsk(ch, target.id, false);
     const named = mentions(text).filter((id) => id !== "user");
     // A reply to a teammate's message goes to that teammate (no Mozart), unless the reply names someone.
@@ -363,7 +365,9 @@ export class Team {
       const also = [teammate(waitingOn ?? "") ? waitingOn : undefined, target && teammate(target.author) ? target.author : undefined];
       addressed = [...addressed, ...also.filter((id, i): id is string => !!id && !addressed!.includes(id) && also.indexOf(id) === i)];
     }
-    this.coordinate(ch, msg, waitingOn, addressed);
+    // Whose question this answers: the teammates it's for that have one open, or else the one waiting on you.
+    const asked = msg.meta?.sender ? [] : addressed ? addressed.filter((id) => id === waitingOn || asking.has(id)) : waitingOn && teammate(waitingOn) ? [waitingOn] : [];
+    this.coordinate(ch, msg, waitingOn, addressed, asked);
     return msg;
   }
 
@@ -380,11 +384,11 @@ export class Team {
    * The channel's Mozart decides who answers `msg` and who just reacts to it, after any decision still running there.
    * `addressed`: the teammates your message names, who answer it unless a reaction is enough. Nothing shows meanwhile.
    */
-  private coordinate(ch: Channel, msg: Message, waitingOn?: string, addressed?: string[]) {
+  private coordinate(ch: Channel, msg: Message, waitingOn?: string, addressed?: string[], asked?: string[]) {
     const prev = this.coordinating.get(ch.id) ?? Promise.resolve();
     const next = prev.then(async () => {
       if (ch.status === "archived") return;
-      const d = await decide({ ch, all: messages.get(ch.id) ?? [], msg, line: (m) => line(m), waitingOn, addressed }).catch((e) => ({
+      const d = await decide({ ch, all: messages.get(ch.id) ?? [], msg, line: (m) => line(m), waitingOn, addressed, asked }).catch((e) => ({
         to: addressed ?? (msg.author === "user" ? [waitingOn ?? TRIAGE] : []),
         react: [],
         why: `Mozart failed: ${String(e).slice(0, 80)}`,

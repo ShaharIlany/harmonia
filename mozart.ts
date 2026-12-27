@@ -2,7 +2,8 @@
 // who answers, if anyone: one teammate, several, or nobody. A message of yours that names its teammate (an @mention,
 // "Name, …" or a reply to a teammate's message) goes to that teammate, and Mozart only decides whether it needs a turn
 // at all. Either way, when all a message of yours needs is an acknowledgment (thanks, a "no thanks" to an offer that
-// leaves nothing to do), the teammate reacts to it with an emoji instead of taking a turn. It's a Claude Code session of
+// leaves nothing to do), the teammate reacts to it with an emoji instead of taking a turn. Never one with a job running
+// in the channel: the message may be about that job, so it gets the turn (`settle`). It's a Claude Code session of
 // its own per channel (Haiku, no tools), so it remembers the channel's conversation, and each decision only appends the
 // new lines (the prompt cache holds the rest). Nothing shows while it thinks; the teammate it picks starts typing.
 //
@@ -61,17 +62,18 @@ export function mozartPrompt(ch: Channel) {
  * What Mozart is shown for one decision: the channel's new lines, the latest message and the question. Pure, so the
  * routing eval (evals/mozart-eval.ts) builds exactly the prompt `decide` sends.
  */
-export function mozartUserPrompt(o: { channel: string; fresh: boolean; lines: string[]; who: string; text: string; waitingOn?: string; addressed?: string[] }) {
+export function mozartUserPrompt(o: { channel: string; fresh: boolean; lines: string[]; who: string; text: string; waitingOn?: string; addressed?: string[]; working?: string[] }) {
   const { addressed } = o;
+  const working = o.working?.length ? `\n(Running a job in this channel now: ${o.working.map(nameOf).join(", ")}.)` : "";
   const waiting = o.waitingOn && teammate(o.waitingOn) ? `\n(${nameOf(o.waitingOn)} asked ${USER_NAME} a question and is waiting for the answer.)` : "";
   const names = addressed?.map(nameOf).join(" and ");
   return [
     o.fresh ? `You're new in #${o.channel}. Its recent lines:` : `New in #${o.channel}:`,
     ...o.lines,
     "",
-    `The latest message is ${o.who}'s: "${clip(o.text.replace(/\s+/g, " ").trim(), 400)}".${waiting}`,
+    `The latest message is ${o.who}'s: "${clip(o.text.replace(/\s+/g, " ").trim(), 400)}".${waiting}${working}`,
     addressed?.length
-      ? `It's for ${names} (named, or a reply to their message): they answer it, unless a reaction is all it needs. Only the JSON, with only ${addressed.join(", ")} in it.`
+      ? `It's for ${names} (named, or a reply to their message): put them in \`react\` if a reaction is all it needs (thanks, an ok), else in \`answer\`: an instruction such as stop or wait is always \`answer\`. Only the JSON, with only ${addressed.join(", ")} in it.`
       : "Who should answer it now? Only the JSON.",
   ].join("\n");
 }
@@ -121,6 +123,25 @@ export function parseDecision(text: string): { to: string[]; react: Reaction[]; 
   return { to, react, why: clip(String(j.why ?? "").replace(/\s+/g, " ").trim(), 80) };
 }
 
+/**
+ * Mozart's answer as it's acted on. Only your messages get reactions, and a teammate that reacts doesn't also take a
+ * turn. A message that names its teammates goes to them (unless they react); otherwise it never answers its own
+ * message. `working`: the teammates with a job running in the channel. A reaction can't stop or pause a job, so theirs
+ * is dropped and they get the turn, whatever Mozart made of the message. `asked`: the teammates whose open question
+ * your message answers. They always get the turn: a reaction in place of it loses the answer (they can still reply with
+ * just an emoji themselves).
+ */
+export function settle(d: { to: string[]; react: Reaction[] }, o: { author: string; addressed?: string[]; working: string[]; asked?: string[] }) {
+  const { addressed } = o;
+  const meant = o.author === "user" ? d.react.filter((x) => !addressed?.length || addressed.includes(x.by)) : [];
+  const asked = o.author === "user" ? (o.asked ?? []) : [];
+  const react = meant.filter((x) => !o.working.includes(x.by) && !asked.includes(x.by));
+  const reacts = (id: string) => react.some((x) => x.by === id);
+  const dropped = meant.map((x) => x.by).filter((id) => o.working.includes(id));
+  const to = addressed?.length ? addressed.filter((id) => !reacts(id)) : [...new Set([...d.to.filter((id) => id !== o.author && !reacts(id)), ...dropped, ...asked])];
+  return { to, react };
+}
+
 /** A message of yours that is only a file (a pasted screenshot): nothing for Mozart to read, so it can't tell who it's for. */
 export const onlyFiles = (m: Message) => m.author === "user" && !m.text.trim() && !!m.meta?.files?.length;
 
@@ -151,7 +172,7 @@ export function fallback(all: Message[], msg: Message, waitingOn?: string): { to
 /**
  * Who answers `msg` (a message in `ch`, already in `all`), and who just reacts to it. `line` formats a message the way
  * the teammates read it. `addressed`: the teammates a message of yours names: they answer it, unless Mozart says a
- * reaction from them is enough. Calls for one channel must not overlap (the caller queues them): they share the
+ * reaction from them is enough. `asked`: the teammates whose open question it answers (`settle`). Calls for one channel must not overlap (the caller queues them): they share the
  * channel's Mozart session.
  */
 export async function decide(o: {
@@ -161,8 +182,11 @@ export async function decide(o: {
   line: (m: Message) => string;
   waitingOn?: string;
   addressed?: string[];
+  asked?: string[];
 }): Promise<Decision> {
-  const { ch, all, msg, addressed } = o;
+  const { ch, all, msg, addressed, asked } = o;
+  // Read when the answer is used, not before the call: a job can start or end while Mozart thinks.
+  const working = () => [...new Set(ch.jobs?.filter((j) => j.status === "running" && teammate(j.agentId)).map((j) => j.agentId))];
   const ruled = () =>
     addressed?.length ? { to: addressed, why: `named ${addressed.map(nameOf).join(", ")}` } : (onlyFiles(msg) && filesRoute(all, msg)) || fallback(all, msg, o.waitingOn);
   const rules = (why: string): Decision => {
@@ -172,7 +196,8 @@ export async function decide(o: {
   if (setting("STUB")) {
     // Stub mode: a bare "thanks" gets a reaction instead of a turn, as Mozart would give it.
     const f = ruled();
-    if (msg.author === "user" && STUB_THANKS.test(msg.text.trim())) return { to: [], react: f.to.map((by) => ({ by, emoji: "🙏" })), why: "thanks", by: "mozart" };
+    if (msg.author === "user" && STUB_THANKS.test(msg.text.trim()))
+      return { ...settle({ to: [], react: f.to.map((by) => ({ by, emoji: "🙏" })) }, { author: msg.author, addressed, working: working(), asked }), why: "thanks", by: "mozart" };
     return { ...f, react: [], by: "rule" };
   }
 
@@ -196,6 +221,7 @@ export async function decide(o: {
     text,
     waitingOn: o.waitingOn,
     addressed,
+    working: msg.author === "user" ? working() : undefined,
   });
 
   const session: MozartSession = fresh ? { sessionId: crypto.randomUUID(), createdAt: Date.now(), seen: 0, turns: 0, cost: 0 } : old!;
@@ -229,10 +255,5 @@ export async function decide(o: {
   saveChannels();
   const d = parseDecision(r.text);
   if (!d) return rules("Mozart's answer didn't parse");
-  // Only your messages get reactions. A teammate that reacts doesn't also take a turn.
-  const react = msg.author === "user" ? d.react.filter((x) => !addressed?.length || addressed.includes(x.by)) : [];
-  const reacts = (id: string) => react.some((x) => x.by === id);
-  // A message that names its teammates goes to them (unless they react); otherwise it never answers its own message.
-  const to = addressed?.length ? addressed.filter((id) => !reacts(id)) : d.to.filter((id) => id !== msg.author && !reacts(id));
-  return { to, react, why: d.why, by: "mozart" };
+  return { ...settle(d, { author: msg.author, addressed, working: working(), asked }), why: d.why, by: "mozart" };
 }
