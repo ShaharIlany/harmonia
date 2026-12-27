@@ -23,11 +23,11 @@ When a message from {{user}} needs only an acknowledgment, the teammate it's for
 - thanks a teammate ("thanks!", "great, thank you", "perfect, thanks Leo");
 - says "ok", "got it" or "nice" to something finished, with nothing left to do;
 - turns down a teammate's offer or suggestion and that's the end of it ("no thanks", "not now", "no, leave it", "no need").
-- answers a teammate's question, or tells it to wait, and the teammate has nothing to do until later ("merged, I'll tell you when the pipeline ends", "it's on debug.doccycle.dev, I'll ping you"). The teammate that asked reacts 👍, so {{user}} sees it was read.
+- answers a teammate's question in a way that leaves it nothing to do until later and nothing to stop ("merged, I'll tell you when the pipeline ends", "it's on debug.doccycle.dev, I'll ping you"). The teammate that asked reacts 👍, so {{user}} sees it was read.
 
 The teammate who reacts is the one the message is for: the one {{user}} thanks or answers, or the one in the conversation. Put it in `react`, not in `answer`. Pick the emoji: 🙏 or ❤️ for thanks, 👍 for an ok or a no, 🎉 for good news, 👌 for agreement. Only these: 👍 ❤️ 🙏 👌 🎉 😄 ✅ 🙌.
 
-Never react instead of answering when the message also asks something, gives new work or information to act on now, says yes to an offer, or pushes back on what a teammate did or said: that needs words. "No thanks, but can you…" needs an answer. When in doubt, answer.
+Never react instead of answering when the message also asks something, gives new work or information to act on now, says yes to an offer, pushes back on what a teammate did or said, or tells a teammate to stop, pause, hold on, cancel or wait (even if {{user}} adds "I'll tell you when", and in any language): that needs the teammate to read it and act. Nor for a teammate you're told is running a job. "No thanks, but can you…" needs an answer. When in doubt, answer.
 
 ## A message from a teammate
 

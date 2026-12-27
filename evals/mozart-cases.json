@@ -662,5 +662,189 @@
         ]
       ]
     }
+  },
+  {
+    "name": "instruction: stop testing, job running",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: Murphy, stop testing, I will let you know when I want you to retest"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "Murphy, stop testing, I will let you know when I want you to retest"
+    },
+    "addressed": [
+      "murphy"
+    ],
+    "working": [
+      "murphy"
+    ],
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: stop testing, no job",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: Murphy, stop testing, I will let you know when I want you to retest"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "Murphy, stop testing, I will let you know when I want you to retest"
+    },
+    "addressed": [
+      "murphy"
+    ],
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: pause, job running",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: Murphy, pause for a minute"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "Murphy, pause for a minute"
+    },
+    "addressed": [
+      "murphy"
+    ],
+    "working": [
+      "murphy"
+    ],
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: pause, no job",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: Murphy, pause for a minute"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "Murphy, pause for a minute"
+    },
+    "addressed": [
+      "murphy"
+    ],
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: hold on, job running",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: hold on"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "hold on"
+    },
+    "working": [
+      "murphy"
+    ],
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: hold on, no job",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: hold on"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "hold on"
+    },
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: stop in Hebrew, job running",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: Murphy, תפסיק לבדוק, אני אגיד לך מתי לבדוק שוב"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "Murphy, תפסיק לבדוק, אני אגיד לך מתי לבדוק שוב"
+    },
+    "addressed": [
+      "murphy"
+    ],
+    "working": [
+      "murphy"
+    ],
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: stop in Hebrew, no job",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[09:52] Murphy: On it, running it as a job.",
+      "[10:06] Alex: Murphy, תפסיק לבדוק, אני אגיד לך מתי לבדוק שוב"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "Murphy, תפסיק לבדוק, אני אגיד לך מתי לבדוק שוב"
+    },
+    "addressed": [
+      "murphy"
+    ],
+    "expect": {
+      "answer": [
+        "murphy"
+      ]
+    }
+  },
+  {
+    "name": "instruction: plain thanks, no job",
+    "lines": [
+      "[09:50] Alex: Murphy, test the loading states on the devenv",
+      "[10:05] Murphy: Done, all loading states pass.",
+      "[10:06] Alex: thanks"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "thanks"
+    },
+    "expect": {
+      "answer": [],
+      "react": [
+        "murphy"
+      ]
+    }
   }
 ]

@@ -125,7 +125,7 @@ Jobs and memories stay.
   conversation (Mozart failed)"). The note's tooltip says which decided:
   Mozart, or a rule because Mozart didn't (`meta.routeBy`).
   After changing `mozart-rules.md`, run `bun evals/mozart-eval.ts` (or
-  `bun run eval:mozart`): 40 routing cases in `evals/mozart-cases.json`, one
+  `bun run eval:mozart`): 49 routing cases in `evals/mozart-cases.json`, one
   fresh Haiku call each, pass/fail per case, exit code 1 under 90%. `--dry`
   prints the prompts without calling anything.
 - **A reaction instead of a turn.** Mozart also reads each message of yours
@@ -138,6 +138,9 @@ Jobs and memories stay.
   gets an answer. For a message that names its teammate, the decision waits at
   most 15 s; then the teammate answers as usual. The teammates read your
   message later with "(reacted: Elliot 🙏)", so they don't answer it again.
+  An instruction (stop, pause, hold on, wait, cancel) is never just a
+  reaction, and neither is any message to a teammate with a job running in the
+  channel: whatever Mozart says, that teammate gets a turn.
 - **After a teammate's message, too.** A teammate's `@Name` wakes that
   teammate (a handoff), unless it's in the same sentence as a question to you,
   and a question to you waits for you. Otherwise Mozart reads the reply and
