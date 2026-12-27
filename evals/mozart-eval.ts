@@ -93,7 +93,8 @@ async function ask(c: Case): Promise<Outcome> {
   if (!d) return { c, ok: false, got: `(no usable answer) ${String(r.text).slice(0, 120)}`, why: "" };
 
   // What `decide` does with the answer.
-  const { to, react } = settle(d, { author: c.latest.author, addressed: c.addressed, working: c.working ?? [] });
+  const asked = c.addressed?.length ? c.addressed.filter((id) => id === c.waitingOn) : c.waitingOn ? [c.waitingOn] : [];
+  const { to, react } = settle(d, { author: c.latest.author, addressed: c.addressed, working: c.working ?? [], asked });
   const answerOk = [c.expect.answer, ...(c.expect.answerAnyOf ?? [])].some((set) => same(set, to));
   const reactOk = same(c.expect.react ?? [], react.map((x) => x.by)) && react.every((x) => ALLOWED_EMOJI.includes(x.emoji));
   const got = `answer: ${list(to)}${react.length ? `; react: ${react.map((x) => `${x.by} ${x.emoji}`).join(", ")}` : ""}`;

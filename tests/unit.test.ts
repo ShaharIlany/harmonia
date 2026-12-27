@@ -199,6 +199,16 @@ describe("a teammate with a job running never only reacts", () => {
   });
 });
 
+describe("a teammate you're answering never only reacts", () => {
+  const like = { to: [], react: [{ by: "elliot", emoji: "👍" }] };
+  test("a 👍 to \"fix it on the same pr\" still gives Elliot the turn", () => {
+    expect(settle(like, { author: "user", asked: ["elliot"], working: [] })).toEqual({ to: ["elliot"], react: [] });
+  });
+  test("even when Mozart picked nobody", () => {
+    expect(settle({ to: [], react: [] }, { author: "user", asked: ["elliot"], working: [] })).toEqual({ to: ["elliot"], react: [] });
+  });
+});
+
 describe("mentions", () => {
   test("finds teammates and the user, once each, ignoring case", () => {
     expect(mentions("@elliot and @Sherlock, ask @Alex; @ELLIOT again").sort()).toEqual(["elliot", "sherlock", "user"]);

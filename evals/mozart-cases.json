@@ -344,8 +344,7 @@
     },
     "waitingOn": "emily",
     "expect": {
-      "answer": [],
-      "react": [
+      "answer": [
         "emily"
       ]
     }
@@ -362,14 +361,13 @@
     },
     "waitingOn": "leo",
     "expect": {
-      "answer": [],
-      "react": [
+      "answer": [
         "leo"
       ]
     }
   },
   {
-    "name": "answer that leaves Elliot nothing to do until later",
+    "name": "open question: answer that leaves Elliot nothing to do yet",
     "lines": [
       "[17:00] Elliot: Is the PR merged? I'll carry on with the deploy once it is.",
       "[17:05] Alex: merged, I'll tell you when the pipeline ends"
@@ -380,14 +378,13 @@
     },
     "waitingOn": "elliot",
     "expect": {
-      "answer": [],
-      "react": [
+      "answer": [
         "elliot"
       ]
     }
   },
   {
-    "name": "answer that leaves Murphy nothing to do until later",
+    "name": "open question: answer that leaves Murphy nothing to do yet",
     "lines": [
       "[12:00] Murphy: Where is the build deployed? I'll test it there.",
       "[12:03] Alex: it's on debug.doccycle.dev, I'll ping you when it's up"
@@ -398,8 +395,7 @@
     },
     "waitingOn": "murphy",
     "expect": {
-      "answer": [],
-      "react": [
+      "answer": [
         "murphy"
       ]
     }
@@ -844,6 +840,43 @@
       "answer": [],
       "react": [
         "murphy"
+      ]
+    }
+  },
+  {
+    "name": "open question: \"fix it on the same pr\" answers Elliot's offer",
+    "lines": [
+      "[10:58] Alex: what is that?",
+      "[11:00] Elliot: it's the auto-updater, and that one's a bug: it re-downloaded 2.1.50, which you've had since 25 Dec.",
+      "[11:00] Elliot: until it's fixed, don't press \"Try again\" while jobs are running. the 10:56 restart interrupted the mozart job, though it recovered and finished.",
+      "[11:00] Elliot: fix is small: \"Try again\" should check for a newer version first, and a failed check shouldn't look like a failed update. @Alex want me to fix it and ship it in the same release as the mozart stop fix, once the #custom-loader job is done?",
+      "[11:05] Alex: fix it on the same pr"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "fix it on the same pr"
+    },
+    "waitingOn": "elliot",
+    "expect": {
+      "answer": [
+        "elliot"
+      ]
+    }
+  },
+  {
+    "name": "\"thanks\" with no question open",
+    "lines": [
+      "[09:00] Emily: Sent the invite to Dana.",
+      "[09:02] Alex: great, thanks"
+    ],
+    "latest": {
+      "author": "user",
+      "text": "great, thanks"
+    },
+    "expect": {
+      "answer": [],
+      "react": [
+        "emily"
       ]
     }
   }

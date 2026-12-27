@@ -125,13 +125,13 @@ Jobs and memories stay.
   conversation (Mozart failed)"). The note's tooltip says which decided:
   Mozart, or a rule because Mozart didn't (`meta.routeBy`).
   After changing `mozart-rules.md`, run `bun evals/mozart-eval.ts` (or
-  `bun run eval:mozart`): 49 routing cases in `evals/mozart-cases.json`, one
+  `bun run eval:mozart`): 51 routing cases in `evals/mozart-cases.json`, one
   fresh Haiku call each, pass/fail per case, exit code 1 under 90%. `--dry`
   prints the prompts without calling anything.
 - **A reaction instead of a turn.** Mozart also reads each message of yours
   that names its teammate, and decides whether all it needs is an
   acknowledgment: you thank a teammate, say "ok" to something finished, or
-  turn down an offer and that's the end of it. Then the teammate doesn't run:
+  turn down a suggestion that asked you nothing. Then the teammate doesn't run:
   its emoji (🙏, 👍, 🎉…) goes on your message, here and in Slack, and the line
   under it says "🎼 Mozart: Elliot reacted instead · thanks Elliot". Anything
   that also asks something, gives work, says yes to an offer or pushes back
@@ -140,7 +140,12 @@ Jobs and memories stay.
   message later with "(reacted: Elliot 🙏)", so they don't answer it again.
   An instruction (stop, pause, hold on, wait, cancel) is never just a
   reaction, and neither is any message to a teammate with a job running in the
-  channel: whatever Mozart says, that teammate gets a turn.
+  channel: whatever Mozart says, that teammate gets a turn. So does a message
+  that answers a teammate's open question (the teammate that's waiting on you,
+  or one with an open question that you reply to or name), even a "thanks" or
+  a "no thanks": the teammate can answer with just an emoji itself. A plain
+  message counts as the waiting teammate's answer even if Mozart also sends it
+  to someone else.
 - **After a teammate's message, too.** A teammate's `@Name` wakes that
   teammate (a handoff), unless it's in the same sentence as a question to you,
   and a question to you waits for you. Otherwise Mozart reads the reply and

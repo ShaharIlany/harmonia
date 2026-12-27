@@ -127,15 +127,18 @@ export function parseDecision(text: string): { to: string[]; react: Reaction[]; 
  * Mozart's answer as it's acted on. Only your messages get reactions, and a teammate that reacts doesn't also take a
  * turn. A message that names its teammates goes to them (unless they react); otherwise it never answers its own
  * message. `working`: the teammates with a job running in the channel. A reaction can't stop or pause a job, so theirs
- * is dropped and they get the turn, whatever Mozart made of the message.
+ * is dropped and they get the turn, whatever Mozart made of the message. `asked`: the teammates whose open question
+ * your message answers. They always get the turn: a reaction in place of it loses the answer (they can still reply with
+ * just an emoji themselves).
  */
-export function settle(d: { to: string[]; react: Reaction[] }, o: { author: string; addressed?: string[]; working: string[] }) {
+export function settle(d: { to: string[]; react: Reaction[] }, o: { author: string; addressed?: string[]; working: string[]; asked?: string[] }) {
   const { addressed } = o;
   const meant = o.author === "user" ? d.react.filter((x) => !addressed?.length || addressed.includes(x.by)) : [];
-  const react = meant.filter((x) => !o.working.includes(x.by));
+  const asked = o.author === "user" ? (o.asked ?? []) : [];
+  const react = meant.filter((x) => !o.working.includes(x.by) && !asked.includes(x.by));
   const reacts = (id: string) => react.some((x) => x.by === id);
   const dropped = meant.map((x) => x.by).filter((id) => o.working.includes(id));
-  const to = addressed?.length ? addressed.filter((id) => !reacts(id)) : [...new Set([...d.to.filter((id) => id !== o.author && !reacts(id)), ...dropped])];
+  const to = addressed?.length ? addressed.filter((id) => !reacts(id)) : [...new Set([...d.to.filter((id) => id !== o.author && !reacts(id)), ...dropped, ...asked])];
   return { to, react };
 }
 
@@ -169,7 +172,7 @@ export function fallback(all: Message[], msg: Message, waitingOn?: string): { to
 /**
  * Who answers `msg` (a message in `ch`, already in `all`), and who just reacts to it. `line` formats a message the way
  * the teammates read it. `addressed`: the teammates a message of yours names: they answer it, unless Mozart says a
- * reaction from them is enough. Calls for one channel must not overlap (the caller queues them): they share the
+ * reaction from them is enough. `asked`: the teammates whose open question it answers (`settle`). Calls for one channel must not overlap (the caller queues them): they share the
  * channel's Mozart session.
  */
 export async function decide(o: {
@@ -179,8 +182,9 @@ export async function decide(o: {
   line: (m: Message) => string;
   waitingOn?: string;
   addressed?: string[];
+  asked?: string[];
 }): Promise<Decision> {
-  const { ch, all, msg, addressed } = o;
+  const { ch, all, msg, addressed, asked } = o;
   // Read when the answer is used, not before the call: a job can start or end while Mozart thinks.
   const working = () => [...new Set(ch.jobs?.filter((j) => j.status === "running" && teammate(j.agentId)).map((j) => j.agentId))];
   const ruled = () =>
@@ -193,7 +197,7 @@ export async function decide(o: {
     // Stub mode: a bare "thanks" gets a reaction instead of a turn, as Mozart would give it.
     const f = ruled();
     if (msg.author === "user" && STUB_THANKS.test(msg.text.trim()))
-      return { ...settle({ to: [], react: f.to.map((by) => ({ by, emoji: "🙏" })) }, { author: msg.author, addressed, working: working() }), why: "thanks", by: "mozart" };
+      return { ...settle({ to: [], react: f.to.map((by) => ({ by, emoji: "🙏" })) }, { author: msg.author, addressed, working: working(), asked }), why: "thanks", by: "mozart" };
     return { ...f, react: [], by: "rule" };
   }
 
@@ -251,5 +255,5 @@ export async function decide(o: {
   saveChannels();
   const d = parseDecision(r.text);
   if (!d) return rules("Mozart's answer didn't parse");
-  return { ...settle(d, { author: msg.author, addressed, working: working() }), why: d.why, by: "mozart" };
+  return { ...settle(d, { author: msg.author, addressed, working: working(), asked }), why: d.why, by: "mozart" };
 }
