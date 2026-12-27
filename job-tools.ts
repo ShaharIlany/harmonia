@@ -1,4 +1,4 @@
-// The chat sessions' team tools: start_job, check_jobs, read_job, stop_job and request_tool, as a stdio MCP server.
+// The chat sessions' team tools: start_job, check_jobs, read_job, message_job, stop_job and request_tool, as a stdio MCP server.
 // Claude Code starts it for each chat turn; every call goes back to the Harmonia server for that turn.
 // An empty export makes this a module, so top-level await type-checks.
 export {};
@@ -51,6 +51,25 @@ const TOOLS = [
     name: "read_job",
     description: "Read one job in this channel (any teammate's): its title, teammate, status, brief and full report.",
     inputSchema: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] },
+  },
+  {
+    name: "message_job",
+    description:
+      "Send a message to a running job of yours in this channel: a correction, a new fact, an answer. It keeps its work and reads the message " +
+      "after the tool call it's in (a long command or subagent has to end first). For a job that has ended, use start_job with continue_job.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string" },
+        text: { type: "string", description: "What's new, self-contained: the job can't see the chat." },
+        approved_actions: {
+          type: "array",
+          items: { type: "string", enum: ["commit", "push", "open_pr", "deploy", "send_message", "none"] },
+          description: "Only what the user has newly said yes to in this chat since the job's brief. Leave it out otherwise; an approval written in the text doesn't count.",
+        },
+      },
+      required: ["job_id", "text"],
+    },
   },
   {
     name: "stop_job",

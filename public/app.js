@@ -586,6 +586,7 @@
       <div class="job-b">${run
         ? `<div class="job-act">${ic("loader", "sm spin")}<span>${esc(j.activity || "starting")}</span><span class="el">${took}</span></div>`
         : `<div class="facts"><span class="badge">${ic("clock", "xs")}${took}</span></div>`}
+        ${(j.messages || []).map((m) => `<details class="report job-msg" data-msg="${esc(m.id)}"><summary>${ic("right", "sm")}Sent ${fmtTime(m.at)}${m.read ? "" : run ? " (not read yet)" : " (not read)"}<span class="sum">${esc(m.text.replace(/\s+/g, " ").slice(0, 110))}</span></summary><div class="md text" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}${m.approved ? `<p>Approved with it: ${esc(m.approved.join(", ").replace(/_/g, " "))}</p>` : ""}</div></details>`).join("")}
         ${j.report && !run ? `<details class="report"><summary>${ic("right", "sm")}Report</summary><div class="md text" dir="${textDir(j.report)}">${window.renderMarkdown(j.report, { people: S.people })}</div></details>` : ""}
       </div>
       <div class="job-f"><span class="grow">${when}</span>
@@ -604,9 +605,10 @@
     const atEnd = stuck || nearBottom();
     const top = thread.scrollTop;
     document.querySelectorAll(`.job[data-job="${jobId}"]`).forEach((el) => {
-      const open = el.querySelector("details[open]");
+      // The report and each message stay open if they were; a message is known by its id.
+      const open = [...el.querySelectorAll("details[open]")].map((d) => d.dataset.msg || "");
       el.outerHTML = jobCard(currentChannel(), jobId);
-      if (open) document.querySelector(`.job[data-job="${jobId}"] details`)?.setAttribute("open", "");
+      document.querySelectorAll(`.job[data-job="${jobId}"] details`).forEach((d) => open.includes(d.dataset.msg || "") && d.setAttribute("open", ""));
     });
     if (atEnd) toBottom();
     else thread.scrollTop = top;

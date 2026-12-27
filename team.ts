@@ -16,7 +16,7 @@ import { chatToolsFor, JOB_MODELS, quickAnswer, runAgent, SMALL_JOB, type Run, t
 import { sandboxActive } from "./sandbox";
 import { parseTask } from "./tasks";
 import { defaultPermissionMode, permissionModeOf } from "./permission-mode";
-import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief, fill, jobPrompt, jobTitle, roster } from "./prompts";
+import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief, composeJobMessage, fill, jobPrompt, jobTitle, roster } from "./prompts";
 import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
 import { statusPrompt } from "./status-prompt";
@@ -35,6 +35,7 @@ import {
   type ChannelStatus,
   type Job,
   type Message,
+  type JobMessage,
   type SlackRef,
 } from "./store";
 
@@ -113,7 +114,7 @@ for (const c of channels.values()) {
 }
 
 type Turn = { channelId: string; agentId: string; tools: ChatTools };
-type ChatTools = { startJob(input: any): string; checkJobs(): string; readJob(jobId: string): string; stopJob(jobId: string): string; requestTool(input: any): string };
+type ChatTools = { startJob(input: any): string; checkJobs(): string; readJob(jobId: string): string; messageJob(jobId: string, text: string, approved?: string[]): string; stopJob(jobId: string): string; requestTool(input: any): string };
 
 /**
  * A teammate's chat turn while it runs. `seen` and `events`: what it was given to read, to give again if it's cut off.
@@ -579,7 +580,11 @@ export class Team {
     }
     for (const { ch, job } of jobs) {
       note(ch.id, `${nameOf(job.agentId)}'s job ${job.id}`);
-      this.runJob(ch, job, JOB_RESUME_PROMPT, true, job.brief);
+      // What its chat side sent it: the messages it hadn't read, or all of them if it starts over from its brief.
+      const sent = job.messages ?? [];
+      const withMessages = (prompt: string, list: JobMessage[]) => [prompt, ...list.map((m) => composeJobMessage(job.agentId, m))].join("\n\n");
+      const unread = sent.filter((m) => !m.read);
+      this.runJob(ch, job, withMessages(JOB_RESUME_PROMPT, unread), true, withMessages(job.brief, sent), unread);
     }
     saveChannels();
     for (const [channelId, what] of picked) {
@@ -850,7 +855,7 @@ export class Team {
         }),
       },
       onActivity: (s) => {
-        const status = /start_job/.test(s) ? "starting a job" : /read_job/.test(s) ? "reading a job" : /check_jobs/.test(s) ? "checking jobs" : /stop_job/.test(s) ? "stopping a job" : /request_tool/.test(s) ? "asking for a tool" : s;
+        const status = /start_job/.test(s) ? "starting a job" : /read_job/.test(s) ? "reading a job" : /check_jobs/.test(s) ? "checking jobs" : /message_job/.test(s) ? "messaging a job" : /stop_job/.test(s) ? "stopping a job" : /request_tool/.test(s) ? "asking for a tool" : s;
         busy.activity = status;
         this.setActivity(ch, agentId, status);
         this.emitSessions();
@@ -1013,6 +1018,14 @@ export class Team {
       }
       if (tool === "check_jobs") return { text: turn.tools.checkJobs() };
       if (tool === "read_job") return { text: turn.tools.readJob(String(input?.job_id ?? "")) };
+      if (tool === "message_job") {
+        const text = typeof input?.text === "string" ? input.text.trim() : "";
+        if (!text) return { text: "message_job needs a job_id and a text. Nothing was sent." };
+        const ok = input.approved_actions;
+        if (ok !== undefined && (!Array.isArray(ok) || ok.some((a: unknown) => typeof a !== "string" || !APPROVALS.includes(a)) || (ok.includes("none") && ok.length > 1)))
+          return { text: `approved_actions is a list with some of ${APPROVALS.join(", ")} ("none" only alone), or left out. Nothing was sent.` };
+        return { text: turn.tools.messageJob(String(input?.job_id ?? "").trim(), text, ok) };
+      }
       if (tool === "stop_job") return { text: turn.tools.stopJob(String(input?.job_id ?? "")) };
       if (tool === "request_tool") return { text: turn.tools.requestTool(input) };
       return { error: `Unknown tool ${tool}.` };
@@ -1048,8 +1061,10 @@ export class Team {
         const report = j.report ? clip(j.report, 20000) : j.status === "running" ? "(none yet, it's still running)" : "(none)";
         const u = j.status === "running" ? latestUpdate(j) : undefined;
         const progress = u ? `\n\nLatest progress (${u.at}):\n${u.text}` : "";
-        return `Job ${j.id} · ${j.title}\nTeammate: ${nameOf(j.agentId)}\nStatus: ${j.status}${j.activity ? ` (${j.activity})` : ""}${progress}\n\nBrief:\n${j.brief}\n\nReport:\n${report}`;
+        const sent = (j.messages ?? []).map((m) => `\n\nMessage sent at ${time(m.at)}${m.read ? "" : " (not read)"}:\n${m.text}`).join("");
+        return `Job ${j.id} · ${j.title}\nTeammate: ${nameOf(j.agentId)}\nStatus: ${j.status}${j.activity ? ` (${j.activity})` : ""}${progress}\n\nBrief:\n${j.brief}${sent}\n\nReport:\n${report}`;
       },
+      messageJob: (jobId, text, approved) => this.messageJob(ch, agentId, jobId, text, approved),
       stopJob: (jobId) => this.stopJob(ch, jobId),
       requestTool: (input) => this.requestTool(ch, agentId, input),
     };
@@ -1076,6 +1091,31 @@ export class Team {
     if (pending) return "That request is already waiting on the user's card in this channel.";
     this.post(ch, { author: agentId, kind: "tools", text: "", meta: { toolRequest: { agentId, tools: missing, reason: reason.slice(0, 400), status: "pending" }, ...this.answering(ch.id, agentId) } });
     return `Asked ${USER_NAME}: a card with Approve / Deny for ${missing.map((t) => t.name).join(", ")} is in ${placeOf(ch)}. Their answer reaches you as an event. Don't ask again in your message; say in a line what you'll do once it's approved, or (no reply).`;
+  }
+
+  /** A message from a teammate's chat side to a job of its own, while that works (message_job). */
+  private messageJob(ch: Channel, agentId: string, jobId: string, text: string, approved: string[] = []): string {
+    const job = ch.jobs.find((j) => j.id === jobId && j.kind === "job");
+    if (!job) return `Not delivered: there's no job ${jobId} in this channel.`;
+    if (job.agentId !== agentId) return `Not delivered: job ${jobId} is ${nameOf(job.agentId)}'s, and you can only message your own.`;
+    const key = `${ch.id}:${jobId}`;
+    const run = this.jobRuns.get(key);
+    if (!run) {
+      // Continued now, it would run twice on one session once the card is allowed.
+      if (job.status === "blocked")
+        return `Not delivered: job ${jobId} is waiting for ${USER_NAME}'s decision on a permission card. Wait for that, and don't continue the job meanwhile: once allowed, it runs again and you can message it.`;
+      return `Not delivered: job ${jobId} isn't running (${job.status}). To give it this, use start_job with continue_job "${jobId}".`;
+    }
+    if (this.stopping.has(key)) return `Not delivered: job ${jobId} is being stopped. Once it has, use start_job with continue_job "${jobId}".`;
+    const yes = approved.filter((a) => a !== "none");
+    const m: JobMessage = { id: crypto.randomUUID(), at: Date.now(), text, ...(yes.length && { approved: yes }) };
+    if (!run.send(m.id, composeJobMessage(agentId, m)))
+      return `Not delivered: job ${jobId} has already given its answer and is closing. When its report reaches you, use start_job with continue_job "${jobId}".`;
+    (job.messages ??= []).push(m);
+    this.logStep(job, `message from its chat side: ${text}`);
+    saveChannels();
+    this.emitJob(ch, job);
+    return `Sent to job ${jobId}. It reads it after the tool call it's in now. If it ends without reading it, you're told here.`;
   }
 
   stopJob(ch: Channel, jobId: string): string {
@@ -1176,14 +1216,23 @@ export class Team {
     return out.join("\n");
   }
 
-  /** `fresh`: when resuming, what to start over with if the job's session never got saved. */
-  private runJob(ch: Channel, job: Job, prompt: string, resume: boolean, fresh?: string) {
+  /**
+   * `fresh`: when resuming, what to start over with if the job's session never got saved. `carried`: the unread
+   * messages that are in the prompt; they count as read once the job has read that.
+   */
+  private runJob(ch: Channel, job: Job, prompt: string, resume: boolean, fresh?: string, carried: JobMessage[] = []) {
     const key = `${ch.id}:${job.id}`;
     Object.assign(job, { status: "running", activity: "starting", endedAt: undefined });
     job.permissionMode = permissionModeOf(ch);
     saveChannels();
     this.emitJob(ch, job);
 
+    const markRead = (list: JobMessage[]) => {
+      if (!list.length) return;
+      for (const m of list) m.read = true;
+      saveChannels();
+      this.emitJob(ch, job);
+    };
     const run = runAgent({
       agentId: job.agentId,
       cwd: ch.cwd,
@@ -1205,6 +1254,8 @@ export class Team {
       },
       onTool: (name, input) => this.logStep(job, `ran ${name.replace(/^mcp__.*?__/, "")}: ${JSON.stringify(input)}`),
       onToolResult: (text, isError) => this.logStep(job, `${isError ? "error" : "result"}: ${text}`),
+      onMessageRead: (id) => markRead((job.messages ?? []).filter((m) => m.id === id)),
+      onPromptRead: () => markRead(carried),
       onAnswered: (leftRunning, closesAt) => {
         if (leftRunning) this.answered.set(job, { at: Date.now(), closesAt: closesAt ?? Date.now(), leftRunning });
         else this.answered.delete(job);
@@ -1230,18 +1281,27 @@ export class Team {
         // Cut off before Claude Code saved its session: start it again from its brief.
         if (!stopped && fresh !== undefined && r.isError && /no conversation found/i.test(r.text)) {
           job.cost += r.cost ?? 0;
-          return this.runJob(ch, job, fresh, false);
+          return this.runJob(ch, job, fresh, false, undefined, carried);
         }
         job.cost += r.cost ?? 0;
         job.baseline ??= r.firstInput;
         job.activity = undefined;
         job.endedAt = Date.now();
+        const quoted = (list: JobMessage[]) => list.map((m) => `"${clip(m.text, 500)}"`).join(", ");
+        const cut = r.cutOff;
+        let text = r.text;
+        if (cut) {
+          // First, so it isn't what gets cut from a long report in the chat.
+          const unfinished = (job.messages ?? []).filter((m) => cut.messages.includes(m.id));
+          const when = unfinished.length ? `before it finished with ${unfinished.length === 1 ? "this message" : "these messages"}: ${quoted(unfinished)}` : "in a later turn";
+          text = `**Not finished:** after the answer below, the job ${stopped ? "was stopped" : "failed"} ${when}.${stopped ? "" : `\nThe error: ${cut.error}`}\n\n${r.text}`;
+        }
         job.report = r.leftRunning
-          ? `${r.text}\n\n_Harmonia closed this job ${Math.round((r.closedAfter ?? 0) / 60_000)} min after this report, because something it started was still running: ${r.leftRunning.join(", ")}. It's stopped now._`
-          : r.text;
-        // Stopped after it had answered: it was done, only waiting on something it left running. No Allow cards then,
-        // either: allowing one would start again a job you've just stopped.
-        job.status = stopped ? (r.answered ? "done" : "stopped") : r.isError ? "failed" : r.denials.length ? "blocked" : "done";
+          ? `${text}\n\n_Harmonia closed this job ${Math.round((r.closedAfter ?? 0) / 60_000)} min after this report, because something it started was still running: ${r.leftRunning.join(", ")}. It's stopped now._`
+          : text;
+        // Stopped after it had answered, and not in another turn: it was done, only waiting on something it left running.
+        // No Allow cards then, either: allowing one would start again a job you've just stopped.
+        job.status = stopped ? (r.answered && !cut ? "done" : "stopped") : r.isError || cut ? "failed" : r.denials.length ? "blocked" : "done";
         saveChannels();
         this.emitJob(ch, job);
 
@@ -1253,8 +1313,12 @@ export class Team {
             meta: { permission: { agentId: job.agentId, jobId: job.id, tool: d.tool, rule: d.rule, summary: d.summary, status: "pending" } },
           });
         }
-        if (job.status === "done" || job.status === "failed") {
-          this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${job.status === "done" ? "finished" : "failed"}. Its report:\n${reportInChat(r.text, job.id)}`);
+        const missed = (job.messages ?? []).filter((m) => !m.read);
+        if (missed.length)
+          this.queueEvent(ch, job.agentId, `Job ${job.id} "${job.title}" ended before it read ${missed.length === 1 ? "your message" : "your messages"}: ${quoted(missed)}. If it still matters, use start_job with continue_job "${job.id}".`);
+        if (job.status === "done" || job.status === "failed" || cut) {
+          const how = job.status === "done" ? "finished" : job.status === "failed" ? "failed" : "was stopped";
+          this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${how}. Its report:\n${reportInChat(text, job.id)}`);
           this.wake(ch, job.agentId);
         }
       });
