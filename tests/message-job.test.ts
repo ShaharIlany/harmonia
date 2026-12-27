@@ -84,15 +84,15 @@ test("the transcript shows a message that arrived mid-turn, and not Claude Code'
 // new turn. It exits as soon as its input closes, so a message still queued then is lost. The file "mode" in its folder
 // says how it behaves: "late…" answers before it reads a message, and what follows is how the message's turn ends (only
 // the first message's: a second one gets a good turn). "wake…" answers, and a background task then wakes it for a turn
-// that fails. "brief limit": the brief's own turn fails. "denied…" is refused a tool in its first turn, "denied both…"
-// two and "denied second…" only the other one. The file "runs" gets a + when it starts and a - when it ends.
+// that fails. "brief limit": the brief's own turn fails; "wake, brief limit": it does, and a wake's turn then works. "denied…" is refused a tool in its first turn, "denied both…"
+// two, "denied three…" those and one more, and "denied second…" only the other one. The file "runs" gets a + when it starts and a - when it ends.
 const FAKE = `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeSync } from "node:fs";
 appendFileSync("runs", "+");
 process.on("exit", () => appendFileSync("runs", "-"));
 const said = existsSync("mode") ? readFileSync("mode", "utf8") : "";
-const deny = said.match(/^denied( both| second)?(, )?/), mode = said.replace(deny?.[0] ?? "", "");
-const denied = !deny ? [] : deny[1] === " both" ? ["bun test", "git push"] : deny[1] ? ["git push"] : ["bun test"];
+const deny = said.match(/^denied( both| second| three)?(, )?/), mode = said.replace(deny?.[0] ?? "", "");
+const denied = !deny ? [] : deny[1] === " three" ? ["bun test", "git push", "bun lint"] : deny[1] === " both" ? ["bun test", "git push"] : deny[1] ? ["git push"] : ["bun test"];
 const limit = { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit" };
 const out = (o) => writeSync(1, JSON.stringify(o) + "\\n");
 const die = (why) => { writeSync(2, why); process.exit(1); };
@@ -114,7 +114,12 @@ for (let turn = 1; ; turn++) {
   if (turn === 2 && (mode === "late, crash" || mode === "late, silent, crash")) die("it crashed");
   if (turn === 2 && mode === "late, hang") await forever();
   if (turn === 2 && mode === "late, limit") out(limit);
-  else if (turn === 1 && mode === "brief limit") { await next(); got.length = 0; out(limit); }
+  else if (turn === 1 && mode === "wake, brief limit") {
+    out(limit);
+    out({ type: "system", subtype: "init" });
+    out({ type: "result", result: "the wake's answer", total_cost_usd: 0.01, usage: {}, permission_denials: [] });
+    process.exit(0);
+  } else if (turn === 1 && mode === "brief limit") { await next(); got.length = 0; out(limit); }
   else {
     if (late && turn === 1) await next();
     for (let i = 0; i < 5; i++) { await Bun.sleep(100); if (!late) take(); }
@@ -411,6 +416,107 @@ fakeTest("a denied job can be continued once its cards are answered", async () =
   expect(r).toMatchObject({ status: "stopped", runs: "+-+-", sameSession: true, last: "done" });
   expect(r.one).toContain("Not started: job j1 has a permission card");
   expect(r.both).toContain("Started job j2");
+}, 20_000);
+
+fakeTest("a tool refused again while its card waits gets no second card", async () => {
+  const r = await twoCards(`
+    mode("denied second");
+    decide(0, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    const waiting = { status: job.status, cards: cards().map((m) => m.meta.permission.status) };
+    mode("");
+    decide(1, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-+-");
+    await Bun.sleep(300);
+    return { waiting, status: job.status, cards: cards().length, more: again() };
+  `);
+  expect(r).toMatchObject({ waiting: { status: "blocked", cards: ["once", "pending"] }, status: "done", cards: 2 });
+  expect(r.more).toContain("Started job j2");
+}, 20_000);
+
+fakeTest("a tool denied while the job runs gets no new card, also not from the run a later Allow starts", async () => {
+  const r = await twoCards(`
+    mode("denied second");
+    decide(0, "once");
+    await until(() => runs() === "+-+");
+    decide(1, "denied");
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    const first = { status: job.status, cards: cards().length, told: told(team) };
+    mode("denied three"); // a new job, and this time a third card is allowed while it runs
+    team.startJob(ch, "elliot", { title: "Three", brief: "the brief" });
+    const three = ch.jobs[1];
+    await until(() => three.status !== "running");
+    mode("denied second");
+    decide(2, "once");
+    await until(() => runs() === "+-+-+-+");
+    decide(3, "denied");
+    decide(4, "once");
+    await until(() => three.status !== "running" && runs() === "+-+-+-+-+-");
+    const second = { status: three.status, cards: cards().length };
+    // Only for that run: refused it in a later one, it asks again.
+    team.startJob(ch, "elliot", { title: "Later", brief: "go on", continue_job: "j2" });
+    await until(() => ch.jobs[2].status !== "running");
+    return { first, second, later: ch.jobs[2].status, cards: cards().length, left: [job.deniedMeanwhile, three.deniedMeanwhile] };
+  `);
+  expect(r).toMatchObject({ first: { status: "done", cards: 2 }, second: { status: "done", cards: 5 }, later: "blocked", cards: 6, left: [null, null] });
+  expect(r.first.told).toContain('Your job j1 "Work" finished.');
+}, 20_000);
+
+fakeTest("an answer to a card also settles the job's other cards for the same tool", async () => {
+  const r = await twoCards(`
+    const { post } = team; // an earlier version could post the same card twice
+    const twice = (i) => post.call(team, ch, { author: "elliot", kind: "permission", text: "", meta: { permission: { ...cards()[i].meta.permission } } });
+    twice(1);
+    const seen = [], emit = team.emit.bind(team);
+    team.emit = (e) => { if (e.type === "update" && e.message.meta?.permission) seen.push(e.message.id); emit(e); };
+    mode("");
+    decide(1, "once");
+    const cardsNow = cards().map((m) => m.meta.permission.status), updated = seen.length;
+    await until(() => job.status !== "running" && runs() === "+-+-");
+    decide(2, "once"); // already settled: nothing more runs
+    await Bun.sleep(300);
+    return { cardsNow, updated, runs: runs(), status: job.status, allowed: job.allowed };
+  `);
+  expect(r).toEqual({ cardsNow: ["pending", "once", "once"], updated: 2, runs: "+-+-", status: "done", allowed: ["Bash(git push)"] });
+}, 20_000);
+
+fakeTest("a run that follows several approvals is told about all of them", async () => {
+  const r = await withFake(`
+    const { readFileSync } = await import("node:fs");
+    const { messages } = await load("store.ts");
+    const cards = () => messages.get(ch.id).filter((m) => m.meta?.permission);
+    const runs = () => readFileSync(dir + "/runs", "utf8");
+    mode("denied three");
+    const team = newTeam();
+    team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+    const job = ch.jobs[0];
+    await until(() => job.status !== "running");
+    mode("");
+    team.decide(ch, cards()[0].id, "once");
+    await until(() => runs() === "+-+");
+    team.decide(ch, cards()[1].id, "once");
+    team.decide(ch, cards()[2].id, "once");
+    await until(() => job.status !== "running" && runs() === "+-+-+-");
+    return { report: job.report, told: told(team) };
+  `);
+  expect(r.report).toContain("Bash(git push)");
+  expect(r.report).toContain("Bash(bun lint)");
+  expect(r.told).toContain("Alex allowed Bash(git push), Bash(bun lint) meanwhile");
+}, 20_000);
+
+fakeTest("a job that waits on a card isn't reported as stopped when a background task's wake fails", async () => {
+  const r = await woken("denied, wake, limit");
+  expect(r.status).toBe("blocked");
+  expect(r.report).toContain("a background task woke the job, and that turn failed");
+  expect(r.told).not.toContain("was stopped");
+}, 20_000);
+
+fakeTest("the brief's own turn failing is reported, even if a background task's wake then works", async () => {
+  const r = await woken("wake, brief limit");
+  expect(r.status).toBe("failed");
+  expect(r.report).toContain("the job failed before it finished with its brief");
+  expect(r.report).toContain("You've hit your session limit");
+  expect(r.report).toContain("the wake's answer");
 }, 20_000);
 
 test("a session with a running job takes no second one", () => {

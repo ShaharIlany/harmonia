@@ -46,8 +46,11 @@ own turn. While a job's permission card
 waits for your decision, the job can't be continued either (`continue_job`):
 Allow runs it again by itself. If you allow a second card while the job runs, it
 runs once more with that when the current run ends; if you deny one, it keeps
-running without it. A session never has two runs at once. (Jobs run with
-`--input-format stream-json`, and Harmonia closes their stdin at the answer.)
+running without it, and being refused that tool again in that run, or in the one
+that follows an Allow, brings no new card. A tool never has two cards waiting for
+the same job, and your answer to one settles any other. A session never has two
+runs at once. (Jobs run with `--input-format stream-json`, and Harmonia closes
+their stdin at the answer.)
 
 **Job transcript.** The Transcript button on a job card (or in the Sessions panel)
 opens a side panel with what the job's Claude Code session did: its brief, the
@@ -221,7 +224,8 @@ Jobs and memories stay.
   it closes the job with that answer and stops what it started, and the
   report says so. A background command that ends sooner wakes the job for
   another turn, and that answer adds to the report; if that turn fails, the job
-  is still done, with a note about the error above its answer. The job rules tell
+  is still done (or still waits on its permission card), with a note about the
+  error above its answer. The job rules tell
   teammates never to end a turn to wait for something, since a turn's end is
   the job's report. Stopping a job that has already answered counts as done
   (unless it was back at work on another turn: then it's stopped): the

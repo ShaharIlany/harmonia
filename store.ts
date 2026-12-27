@@ -80,6 +80,7 @@ export type Job = {
   messages?: JobMessage[]; // what its chat side sent it while it ran (message_job)
   allowed: string[]; // permission rules granted to this job
   allowedMeanwhile?: string[]; // the rules you allowed while it was running: it runs again with them once that run ends
+  deniedMeanwhile?: string[]; // the rules you denied while it was running: refused one again, it posts no new card
   feedback?: boolean; // a feedback job: the teammate amending its own rules (its title quotes the feedback)
   size?: "small"; // older jobs: ran at Sonnet and medium effort (SMALL_JOB); kept when continued
   model?: string; // the model the job runs on ("sonnet", "opus"): the teammate's pick, else its agent file's; kept when continued

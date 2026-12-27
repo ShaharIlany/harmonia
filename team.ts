@@ -427,9 +427,14 @@ export class Team {
     const msg = messages.get(ch.id)?.find((m) => m.id === messageId);
     const p = msg?.meta?.permission;
     if (!msg || !p || p.status !== "pending") return;
-    p.status = decision;
+    // The job's other cards for the same rule are answered too: one left waiting would hold the job back.
+    const same = messages.get(ch.id)!.filter((m) => {
+      const q = m.meta?.permission;
+      return m === msg || (!!p.jobId && q?.jobId === p.jobId && q.rule === p.rule && q.status === "pending");
+    });
+    for (const m of same) m.meta!.permission!.status = decision;
     saveMessages(ch.id);
-    this.emit({ type: "update", channelId: ch.id, message: msg });
+    for (const m of same) this.emit({ type: "update", channelId: ch.id, message: m });
     if (decision === "always" && !ch.allowedTools.includes(p.rule)) ch.allowedTools.push(p.rule);
     saveChannels();
 
@@ -439,6 +444,8 @@ export class Team {
       const live = this.runningOnSession(ch, job);
       if (live) {
         if (decision === "denied") {
+          live.deniedMeanwhile = [...(live.deniedMeanwhile ?? []), p.rule];
+          saveChannels();
           this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${live.id} "${live.title}" is still running, without it.`);
           return this.wake(ch, job.agentId);
         }
@@ -1340,10 +1347,13 @@ export class Team {
         job.report = r.leftRunning
           ? `${text}\n\n_Harmonia closed this job ${Math.round((r.closedAfter ?? 0) / 60_000)} min after this report, because something it started was still running: ${r.leftRunning.join(", ")}. It's stopped now._`
           : text;
-        // What you allowed while it ran: it was started without that, so it may have been refused it again. No new card then.
+        // What you allowed or denied while it ran: it was started without that, so it may have been refused it again. No new
+        // card then. What you denied holds for the run that follows an Allow too.
         const more = job.allowedMeanwhile ?? [];
         delete job.allowedMeanwhile;
-        const denials = r.denials.filter((d) => !more.includes(d.rule));
+        const answered = [...more, ...(job.deniedMeanwhile ?? [])];
+        if (!more.length || stopped) delete job.deniedMeanwhile;
+        const denials = r.denials.filter((d) => !answered.includes(d.rule));
         // Stopped after it had answered, and not in another turn: it was done, only waiting on something it left running.
         // No Allow cards then, either: allowing one would start again a job you've just stopped.
         job.status = stopped ? (r.answered && !cut ? "done" : "stopped") : r.isError || (cut && !wakeFailed) ? "failed" : denials.length ? "blocked" : "done";
@@ -1351,6 +1361,7 @@ export class Team {
         this.emitJob(ch, job);
 
         if (!stopped) for (const d of denials) {
+          if (messages.get(ch.id)?.some((m) => m.meta?.permission?.jobId === job.id && m.meta.permission.rule === d.rule && m.meta.permission.status === "pending")) continue; // its card still waits
           this.post(ch, {
             author: job.agentId,
             kind: "permission",
@@ -1361,7 +1372,7 @@ export class Team {
         const missed = (job.messages ?? []).filter((m) => !m.read);
         if (missed.length)
           this.queueEvent(ch, job.agentId, `Job ${job.id} "${job.title}" ended before it read ${missed.length === 1 ? "your message" : "your messages"}: ${quoted(missed)}. If it still matters, use start_job with continue_job "${job.id}".`);
-        if (job.status === "done" || job.status === "failed" || cut) {
+        if (job.status === "done" || job.status === "failed" || (cut && stopped)) {
           const how = job.status === "done" ? "finished" : job.status === "failed" ? "failed" : "was stopped";
           const again = more.length && !stopped ? ` ${USER_NAME} allowed ${more.join(", ")} meanwhile, so it's running again, and another report follows.` : "";
           this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${how}.${again} Its report:\n${reportInChat(text, job.id)}`);
