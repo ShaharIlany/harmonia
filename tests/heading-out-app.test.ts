@@ -64,19 +64,23 @@ test("killed halfway, opened again: still on, nothing running, and it all goes o
   await post(`/api/channels/${ch}/messages`, { text: "@Elliot start a job please\nstub-slow stub-deaf" });
   await until(async () => (await jobs()).some((j: any) => j.status === "running"), "the job");
   await until(async () => (await state()).sessions.every((s: any) => !s.busyIn), "the reply");
-  const on = await post("/api/heading-out");
-  expect(on.body).toMatchObject({ on: true, items: [{ state: "saving", agentId: "elliot" }] });
-  expect((await post("/api/heading-out")).body.items).toHaveLength(1);
+  // Elliot's reply may be listed beside the job: nobody has followed up on it yet.
+  const jobItems = (h: any) => h.items.filter((i: any) => i.kind === "job");
+  const on = (await post("/api/heading-out")).body;
+  expect(on.on).toBe(true);
+  expect(jobItems(on)).toMatchObject([{ state: "saving", agentId: "elliot" }]);
+  expect((await post("/api/heading-out")).body).toEqual(on);
 
   server!.kill(9); // the Mac goes down before the job has answered
   await server!.exited;
-  expect(file().items[0].state).toBe("saving");
   const h = file();
+  expect(jobItems(h)[0].state).toBe("saving");
   writeFileSync(join(data, "heading-out.json"), JSON.stringify({ ...h, since: h.since - 3 * 86_400_000 })); // days ago
 
   await open();
   const back = await state();
-  expect(back.headingOut).toMatchObject({ on: true, sendTo: "emily", items: [{ state: "cut", agentId: "elliot" }] });
+  expect(back.headingOut).toMatchObject({ on: true, sendTo: "emily" });
+  expect(jobItems(back.headingOut)).toMatchObject([{ state: "cut", agentId: "elliot" }]);
   await Bun.sleep(1500);
   expect((await jobs()).map((j: any) => j.status)).toEqual(["stopped"]);
 

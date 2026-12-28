@@ -1,7 +1,8 @@
 // "Heading out" (heading-out.ts, Team.headOut): everything stops and waits in a list, nothing starts while it's on, and
 // it goes on, or goes to one teammate, only when you say so. Stub runs only (no `claude`).
+import { runsOn, stopRunsOn } from "../platform";
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,11 +20,18 @@ beforeEach(() => {
   for (const c of channels.values()) for (const j of c.jobs) if (j.status === "blocked") j.status = "stopped";
 });
 afterAll(() => {
+  // A reply still being written would save its team's list again, on, into the next test file.
+  for (const t of teams) t.out = { on: false, items: [] };
   clean();
   rmSync(tmp, { recursive: true, force: true });
 });
 
-const team = () => new Team(() => {}, "http://127.0.0.1:1") as any;
+const teams: any[] = [];
+const team = () => {
+  const t = new Team(() => {}, "http://127.0.0.1:1") as any;
+  teams.push(t);
+  return t;
+};
 const until = async (ok: () => unknown) => {
   const deadline = Date.now() + 15_000;
   while (!ok() && Date.now() < deadline) await Bun.sleep(25);
@@ -254,7 +262,7 @@ test("back on while jobs are still saving: they stop once, then go on", async ()
   expect(picks).toEqual(["j1"]);
 }, 30_000);
 
-test("a restart halfway through resuming: what was picked up isn't picked up again", async () => {
+test("a restart halfway through resuming: what had been picked up died with it, so both go on, once", async () => {
   const ch = createChannel("out-half", tmp);
   const t0 = team();
   for (const id of ["elliot", "murphy"]) t0.startJob(ch, id, { title: id, brief: "stub-slow" });
@@ -269,10 +277,10 @@ test("a restart halfway through resuming: what was picked up isn't picked up aga
   const t = team();
   t.resumeAfterRestart();
   expect(t.jobRuns.size).toBe(0);
-  expect(t.headingOut()).toMatchObject({ on: true, items: [{ resumed: true }, {}] });
+  expect(t.headingOut().items.map((i: any) => i.resumed)).toEqual([undefined, undefined]);
   t.resumeStopped();
-  expect([...t.jobRuns.keys()]).toEqual([`${ch.id}:${h.items[1].jobId}`]);
-  t.stopJob(ch, h.items[1].jobId);
+  expect([...t.jobRuns.keys()].sort()).toEqual(h.items.map((i: any) => `${ch.id}:${i.jobId}`).sort());
+  for (const i of h.items) t.stopJob(ch, i.jobId);
   await until(() => idle(t));
   // And once more, now that it's off: nothing.
   const after = team();
@@ -373,6 +381,526 @@ test("a job a reply wanted to start just then is in the list", async () => {
 test("the report's PAUSED or FINISHED", () => {
   expect(savedReport("PAUSED\nDone: a")).toEqual({ finished: false, report: "Done: a" });
   expect(savedReport("**FINISHED.** All done")).toEqual({ finished: true, report: "All done" });
-  expect(savedReport("Earlier answer\n\nPAUSED: half")).toEqual({ finished: false, report: "Earlier answer\n\nhalf" });
+  expect(savedReport("Earlier answer\n\nPAUSED: half", "PAUSED: half")).toEqual({ finished: false, report: "Earlier answer\n\nhalf" });
+  expect(savedReport("Earlier answer\n\nFINISHED", "FINISHED")).toEqual({ finished: true, report: "Earlier answer" });
+  // Only where the last answer starts: further down it's about a part of the work.
+  expect(savedReport("PAUSED\nTwo steps.\n\n## FINISHED\nThe first").finished).toBe(false);
+  expect(savedReport("PAUSED\nTwo steps.\n\n## FINISHED\nThe first").report).toBe("Two steps.\n\n## FINISHED\nThe first");
+  expect(savedReport("Stopped here.\nFINISHED: step 1").finished).toBe(false);
   expect(savedReport("no word")).toEqual({ finished: false, report: "no word" });
+});
+
+// ---------- work that got lost, or was done twice ----------
+
+const sent = (id: string) => messages.get(dmOf(id)!.id)!.filter((m) => m.author === "system");
+
+test("a job that has answered, and is only held open by what it left running, is done at once with its own report", async () => {
+  const t = team();
+  const ch = createChannel("out-open", tmp);
+  t.startJob(ch, "elliot", { title: "Open", brief: "stub-open" });
+  await until(() => t.answered.size === 1);
+  t.answered.get(ch.jobs[0]).at -= 60_000; // a while ago
+  t.headOut();
+  await until(() => saved(t)); // not after the 5 minutes
+  expect(ch.jobs[0]).toMatchObject({ status: "done", report: "(stub) All done, and the server is up." });
+  expect(file().items[0]).toMatchObject({ state: "done", where: "(stub) All done, and the server is up." });
+  t.resumeStopped();
+  expect(t.jobRuns.size).toBe(0);
+  expect(t.busy.get("elliot").events.join()).toContain('Your job j1 "Open" finished');
+  await until(() => idle(t));
+}, 30_000);
+
+test("the same job, with the time up or the app closed before it has stopped: still done, never run again", async () => {
+  const t = team();
+  const ch = createChannel("out-open-cut", tmp);
+  t.startJob(ch, "elliot", { title: "Open", brief: "stub-open" });
+  await until(() => t.answered.size === 1);
+  t.headOut();
+  const before = readFileSync(HEADING_OUT_FILE, "utf8");
+  t.cutSaving();
+  await until(() => idle(t));
+  expect(ch.jobs[0]).toMatchObject({ status: "done", report: "(stub) All done, and the server is up." });
+  expect(file().items[0].state).toBe("done");
+  // Killed right after the button instead: the list still says "saving".
+  writeFileSync(HEADING_OUT_FILE, before);
+  Object.assign(ch.jobs[0], { status: "stopped", report: undefined }); // as store.ts loads it
+  const next = team();
+  next.resumeAfterRestart();
+  expect(next.headingOut().items[0].state).toBe("done");
+  expect(ch.jobs[0]).toMatchObject({ status: "done", report: "(stub) All done, and the server is up." });
+  next.resumeStopped();
+  expect(next.jobRuns.size).toBe(0);
+  expect(next.busy.get("elliot").events.join()).toContain("the server is up");
+  await until(() => idle(next));
+}, 30_000);
+
+test("a job that answers while saving gets a moment to close by itself before it's stopped", async () => {
+  const t = team();
+  t.closeWithin = 600;
+  const ch = createChannel("out-grace", tmp);
+  t.startJob(ch, "elliot", { title: "Open", brief: "stub-open stub-deaf" });
+  await until(() => t.jobRuns.size);
+  const run = [...t.jobRuns.values()][0] as any;
+  let stops = 0;
+  const stop = run.stop;
+  run.stop = () => (stops++, stop());
+  t.headOut();
+  await until(() => t.answered.size === 1);
+  await Bun.sleep(200);
+  expect(stops).toBe(0);
+  await until(() => stops === 1 && saved(t) && idle(t));
+  expect(ch.jobs[0].status).toBe("done");
+}, 30_000);
+
+test("a message still with Mozart is in the list, gets no hurried answer, and goes on when you're back", async () => {
+  const t = team();
+  const ch = createChannel("out-mozart", tmp);
+  const m = t.userMessage(ch, "@Murphy the message on its way");
+  expect(t.busy.size).toBe(0); // nobody has it yet
+  t.headOut();
+  expect(t.headingOut().items).toHaveLength(1);
+  expect(file().items[0]).toMatchObject({ kind: "message", state: "paused", where: "Alex: @Murphy the message on its way" });
+  await Bun.sleep(300);
+  expect(t.busy.size).toBe(0);
+  // One you write now is answered as always, and has the first one read along with it.
+  t.userMessage(ch, "@Murphy and hello");
+  await until(() => texts(ch.id, "murphy").length === 1 && idle(t));
+  expect(t.resumeStopped()).toEqual([]);
+  await until(() => texts(ch.id, "murphy").length === 2 && idle(t));
+  const last = messages.get(ch.id)!.findLast((x) => x.author === "murphy")!;
+  expect(last.meta?.answers).toBe(m.id);
+  expect(last.text).not.toContain("start nothing now");
+}, 30_000);
+
+test("a message with Mozart survives a restart, and is in the list you send", async () => {
+  const t = team();
+  const ch = createChannel("out-mozart-restart", tmp);
+  t.userMessage(ch, "@Murphy hold this");
+  t.headOut();
+  const next = team();
+  next.resumeAfterRestart();
+  next.sendStopped(dmFor(next, "emily"));
+  expect(sent("emily").at(-1)!.text).toContain("**#out-mozart-restart** · nobody yet · ");
+  expect(sent("emily").at(-1)!.text).toContain("hold this");
+  await until(() => idle(next));
+  expect(texts(ch.id, "murphy")).toHaveLength(0);
+}, 30_000);
+
+test("send the list, then on again before the job has stopped: it's still cut off, and goes on", async () => {
+  const t = team();
+  const ch = createChannel("out-again", tmp);
+  t.startJob(ch, "elliot", { title: "Slow", brief: "stub-slow stub-deaf" });
+  await until(() => working(ch));
+  t.headOut();
+  t.sendStopped(dmFor(t, "dali"));
+  t.headOut();
+  expect(t.headingOut().items.find((i: any) => i.jobId)).toMatchObject({ state: "cut" });
+  await until(() => idle(t));
+  expect(file().items.find((i: any) => i.jobId)).toMatchObject({ state: "cut" });
+  expect(ch.jobs[0].status).toBe("stopped");
+  t.resumeStopped();
+  expect(ch.jobs[0].status).toBe("running");
+  t.stopJob(ch, "j1");
+  await until(() => idle(t));
+}, 30_000);
+
+test("back on, then on again before the job has stopped: asked once, and it goes on once", async () => {
+  const t = team();
+  const ch = createChannel("out-again-back", tmp);
+  t.startJob(ch, "elliot", { title: "Slow", brief: "stub-slow" });
+  await until(() => working(ch));
+  t.headOut();
+  t.resumeStopped();
+  t.headOut();
+  await until(() => saved(t) && idle(t));
+  expect(t.headingOut().items).toMatchObject([{ state: "paused", jobId: "j1" }]);
+  expect(ch.jobs[0].status).toBe("stopped"); // it didn't go on while you're away
+  t.resumeStopped();
+  expect(ch.jobs[0].status).toBe("running");
+  t.stopJob(ch, "j1");
+  await until(() => idle(t));
+}, 30_000);
+
+test("the same with a reply: not saving any more, and answered once", async () => {
+  const t = team();
+  const ch = createChannel("out-again-reply", tmp);
+  const m = t.userMessage(ch, "@Sherlock stub-slow please");
+  await until(() => t.busy.has("sherlock"));
+  t.busy.get("sherlock").events.push("[12:00] (event) a note it was given");
+  t.headOut();
+  t.sendStopped(dmFor(t, "dali"));
+  t.headOut();
+  const item = () => t.headingOut().items.find((i: any) => i.kind === "reply" && i.agentId === "sherlock");
+  expect(item().state).toBe("cut");
+  await until(() => idle(t));
+  await Bun.sleep(1200); // and nobody answers it in a hurry
+  const answers = () => messages.get(ch.id)!.filter((x) => x.author === "sherlock" && !x.meta?.interim);
+  expect(answers()).toHaveLength(0);
+  expect(item().state).toBe("cut");
+  t.resumeStopped();
+  expect(t.busy.get("sherlock").events.join().match(/a note it was given/g)).toHaveLength(1);
+  await until(() => answers().length === 1 && idle(t));
+  await Bun.sleep(300);
+  expect(t.busy.has("sherlock")).toBe(false);
+  expect(answers()).toHaveLength(1);
+  expect(answers()[0].meta?.answers).toBe(m.id);
+}, 40_000);
+
+test("a job refused a tool that then pauses shows its card, and goes on with your answer", async () => {
+  const t = team();
+  const ch = createChannel("out-pause-card", tmp);
+  t.startJob(ch, "elliot", { title: "Asks", brief: "[x] stub-slow stub-permission: Bash ls; Write /a" });
+  await until(() => working(ch));
+  t.headOut();
+  await until(() => saved(t) && idle(t));
+  const cards = () => messages.get(ch.id)!.filter((m) => m.kind === "permission");
+  expect(cards().map((m) => m.meta!.permission!.status)).toEqual(["pending", "pending"]);
+  expect(file().items[0]).toMatchObject({ state: "paused" });
+  expect(t.headingOut().items[0].where).toContain("your OK");
+  const [ls, write] = cards();
+  t.decide(ch, write.id, "denied");
+  expect(t.busy.get("elliot").events.join()).toContain("goes on without it");
+  t.decide(ch, ls.id, "once");
+  await until(() => idle(t));
+  expect(ch.jobs[0].status).toBe("stopped");
+  expect(file().items[0].allow).toEqual([ls.meta!.permission!.rule]);
+  t.resumeStopped();
+  expect(ch.jobs[0].status).toBe("running");
+  expect(ch.jobs[0].allowed).toEqual([ls.meta!.permission!.rule]);
+  await until(() => idle(t));
+  expect(cards()).toHaveLength(2); // what you denied isn't asked again
+}, 40_000);
+
+test("a list that can't be written says so, and is tried again", async () => {
+  const t = team();
+  t.retryWrite = 150;
+  const ch = createChannel("out-disk", tmp);
+  t.startJob(ch, "leo", { title: "Short", brief: "stub-deaf" });
+  mkdirSync(`${HEADING_OUT_FILE}.tmp`); // stands in for a full disk
+  try {
+    t.headOut();
+    expect(existsSync(HEADING_OUT_FILE)).toBe(false);
+    expect(t.headingOut()).toMatchObject({ on: true, unsaved: true });
+    await until(() => saved(t));
+    expect(t.headingOut().unsaved).toBe(true);
+  } finally {
+    rmSync(`${HEADING_OUT_FILE}.tmp`, { recursive: true });
+  }
+  await until(() => !t.headingOut().unsaved);
+  expect(file()).toMatchObject({ on: true, items: [{ state: "done" }] });
+  // Turning it off has to stick too, or the next start would bring the list back.
+  mkdirSync(`${HEADING_OUT_FILE}.tmp`);
+  try {
+    t.resumeStopped();
+    expect(team().headingOut().on).toBe(false);
+  } finally {
+    rmSync(`${HEADING_OUT_FILE}.tmp`, { recursive: true });
+  }
+  await until(() => idle(t));
+}, 30_000);
+
+test("send the list: the message is on disk before the list is cleared, and a crash in between sends it once", async () => {
+  const t = team();
+  const ch = createChannel("out-send-crash", tmp);
+  const { job } = blockedJob(t, ch, "murphy");
+  t.headOut();
+  const listed = readFileSync(HEADING_OUT_FILE, "utf8");
+  const dm = dmFor(t, "leo");
+  const onDisk = () => readFileSync(join(DATA, "messages", `${dm.id}.json`), "utf8");
+  const n = sent("leo").length;
+  let atClear: string | undefined;
+  const save = t.saveOut.bind(t);
+  t.saveOut = () => {
+    if (!t.out.on) atClear ??= onDisk();
+    save();
+  };
+  t.sendStopped(dm);
+  expect(atClear).toContain("#out-send-crash");
+  expect(sent("leo")).toHaveLength(n + 1);
+  await until(() => idle(t));
+  // The crash: the message is there, and so is the list.
+  writeFileSync(HEADING_OUT_FILE, listed);
+  delete dm.lastSeen.leo;
+  const next = team();
+  next.resumeAfterRestart();
+  expect(next.headingOut()).toMatchObject({ on: false, sendTo: "leo" });
+  expect(file().on).toBe(false);
+  expect(sent("leo")).toHaveLength(n + 1);
+  expect(next.busy.get("leo")?.channelId).toBe(dm.id); // and Leo still gets to it
+  expect(job.status).toBe("blocked");
+  await until(() => idle(next));
+}, 30_000);
+
+test("a list whose message can't be saved stays, and says why", async () => {
+  const t = team();
+  const ch = createChannel("out-send-disk", tmp);
+  blockedJob(t, ch, "murphy");
+  t.headOut();
+  const dm = dmFor(t, "emily");
+  const n = sent("emily").length;
+  const blocker = join(DATA, "messages", `${dm.id}.now.json.tmp`);
+  mkdirSync(blocker);
+  try {
+    expect(t.sendStopped(dm)).toContain("Couldn't save");
+  } finally {
+    rmSync(blocker, { recursive: true });
+  }
+  expect(t.headingOut()).toMatchObject({ on: true, items: [{ state: "card" }] });
+  expect(t.busy.size).toBe(0);
+  expect(t.sendStopped(dm)).toBeUndefined();
+  expect(sent("emily")).toHaveLength(n + 1);
+  await until(() => idle(t));
+}, 30_000);
+
+test("a job that reports PAUSED with FINISHED further down goes on when you're back", async () => {
+  const t = team();
+  const ch = createChannel("out-word", tmp);
+  t.startJob(ch, "elliot", { title: "Slow", brief: "stub-slow stub-report-heading" });
+  await until(() => working(ch));
+  t.headOut();
+  await until(() => saved(t) && idle(t));
+  expect(ch.jobs[0].report).toContain("FINISHED");
+  expect(file().items[0].state).toBe("paused");
+}, 30_000);
+
+test("a job that fails while saving is listed as failed, and its teammate hears of it", async () => {
+  const t = team();
+  const ch = createChannel("out-fail", tmp);
+  t.startJob(ch, "elliot", { title: "Fails", brief: "stub-fail" });
+  t.headOut();
+  await until(() => saved(t) && idle(t));
+  expect(ch.jobs[0].status).toBe("failed");
+  expect(file().items[0]).toMatchObject({ state: "failed", where: "(stub) The connection dropped." });
+  t.resumeStopped();
+  expect(t.jobRuns.size).toBe(0);
+  expect(t.busy.get("elliot").events.join()).toContain("failed. Its report");
+  await until(() => idle(t));
+}, 30_000);
+
+test("a follow-up without an @, in a reply that ends while it's on, goes to Mozart when you're back", async () => {
+  const t = team();
+  const ch = createChannel("out-follow", tmp);
+  const asked: string[] = [];
+  const coordinate = t.coordinate.bind(t);
+  t.coordinate = (...a: any[]) => (asked.push(a[1].text), coordinate(...a));
+  t.userMessage(ch, "@Sherlock Murphy, can you try it?"); // the stub's answer quotes it
+  await until(() => t.busy.has("sherlock"));
+  asked.length = 0;
+  t.headOut();
+  await until(() => saved(t) && idle(t));
+  const reply = messages.get(ch.id)!.findLast((m) => m.author === "sherlock")!;
+  expect(asked).toEqual([]);
+  expect(file().items).toMatchObject([{ kind: "reply", state: "done", follow: reply.id }]);
+  // A brief answer to what you write meanwhile has nothing to follow.
+  t.userMessage(ch, "@Leo?");
+  await until(() => texts(ch.id, "leo").length === 1 && idle(t));
+  expect(file().items).toHaveLength(1);
+  asked.length = 0;
+  t.resumeStopped();
+  expect(asked).toEqual([reply.text]);
+  await until(() => idle(t));
+}, 30_000);
+
+test("what follows a reply whose bubbles are still coming out isn't lost either", async () => {
+  const t = team();
+  const ch = createChannel("out-bubbles", tmp);
+  t.turnsLeft.set(ch.id, 5);
+  t.afterReply(ch, "sherlock", { text: "found it\n---\n**@Murphy** can you try it?", sessionId: "s", isError: false, denials: [] });
+  t.afterReply(ch, "elliot", { text: "done\n---\nMurphy, you too?", sessionId: "s", isError: false, denials: [] });
+  t.headOut();
+  expect(t.headingOut().items).toMatchObject([{ kind: "waiting", agentId: "murphy" }, { kind: "message", where: "Elliot: done" }]);
+  await Bun.sleep(2000);
+  expect(t.busy.size).toBe(0);
+  expect(t.headingOut().items).toHaveLength(2);
+  t.resumeStopped();
+  expect(t.busy.has("murphy")).toBe(true);
+  await until(() => idle(t));
+}, 30_000);
+
+test("a list that can't be read comes up on, and names the copy that was kept", () => {
+  for (const bad of ['{"on": true, "items": [{"id"', "null", '{"on":true}', '{"on":true,"items":[null]}', '{"on":true,"items":[{"id":"1"}, 7]}']) {
+    clean();
+    writeFileSync(HEADING_OUT_FILE, bad);
+    const t = team();
+    t.resumeAfterRestart();
+    const { on, items, damaged } = t.headingOut();
+    expect({ on, items }).toEqual({ on: true, items: [] });
+    expect(readFileSync(join(DATA, damaged), "utf8")).toBe(bad);
+    expect(team().headingOut().damaged).toBe(damaged); // until you've seen it
+    t.resumeStopped();
+    expect(team().headingOut()).toMatchObject({ on: false });
+    expect(team().headingOut().damaged).toBeUndefined();
+  }
+  for (const f of readdirSync(DATA)) if (f.includes(".corrupt-")) rmSync(join(DATA, f));
+});
+
+test("quitting while it's on stops what's still running first, and off it changes nothing", async () => {
+  const t = team();
+  const ch = createChannel("out-quit", tmp);
+  t.startJob(ch, "elliot", { title: "Slow", brief: "stub-slow stub-deaf" });
+  await until(() => working(ch));
+  const run = [...t.jobRuns.values()][0] as any;
+  let stops = 0;
+  const stop = run.stop;
+  run.stop = () => (stops++, stop());
+  await t.quit();
+  expect(stops).toBe(0);
+  t.headOut();
+  await t.quit();
+  expect(stops).toBe(1);
+  expect(await Promise.race([run.done.then(() => "ended"), Bun.sleep(0).then(() => "running")])).toBe("ended");
+  expect(file().items[0].state).toBe("cut");
+  ch.jobs[0].status = "stopped";
+}, 30_000);
+
+test("one bad line in the list costs only that line", () => {
+  const ch = createChannel("out-bad-line", tmp);
+  const good = { id: "1", channelId: ch.id, chat: "#out-bad-line", agentId: "leo", kind: "waiting", what: "Messages", where: "x", state: "paused" };
+  writeFileSync(HEADING_OUT_FILE, JSON.stringify({ on: true, since: 5, sendTo: "leo", items: [null, good, { ...good, state: "odd" }, { ...good, events: [3] }] }));
+  const t = team();
+  t.resumeAfterRestart();
+  expect(t.headingOut()).toMatchObject({ on: true, sendTo: "leo", items: [{ id: "1" }] });
+  expect(t.headingOut().damaged).toContain(".corrupt-");
+  for (const f of readdirSync(DATA)) if (f.includes(".corrupt-")) rmSync(join(DATA, f));
+});
+
+const stoppedJob = (ch: any, n: number) => {
+  const job = { id: `j${ch.nextJob++}`, kind: "job", agentId: "elliot", sessionId: crypto.randomUUID(), title: `Part ${n}`, brief: "stub-slow", status: "stopped", startedAt: 1, endedAt: 2, cost: 0, allowed: [] };
+  ch.jobs.push(job);
+  return { job, item: { id: `i${n}`, channelId: ch.id, chat: `#${ch.name}`, agentId: "elliot", kind: "job", jobId: job.id, what: job.title, where: "x", state: "paused" } };
+};
+
+test("killed during Resume everything: what had been picked up is offered again, once each", async () => {
+  const ch = createChannel("out-kill-resume", tmp);
+  const all = [1, 2, 3, 4, 5].map((n) => stoppedJob(ch, n));
+  // As the file is when the third one starts.
+  writeFileSync(HEADING_OUT_FILE, JSON.stringify({ on: true, since: 5, items: all.map(({ item }, n) => ({ ...item, ...(n < 3 && { resumed: true }) })) }));
+  const t = team();
+  t.resumeAfterRestart();
+  expect(t.jobRuns.size).toBe(0);
+  t.resumeStopped();
+  expect(t.jobRuns.size).toBe(5);
+  await until(() => idle(t));
+}, 60_000);
+
+test("killed right after Resume everything: the jobs and the replies are back in the list, until they've got going", async () => {
+  const t = team();
+  t.landWithin = 1500;
+  const ch = createChannel("out-kill-after", tmp);
+  const { item } = stoppedJob(ch, 1);
+  t.userMessage(ch, "@Leo hello");
+  await until(() => t.busy.has("leo"));
+  t.headOut();
+  t.out.items.push(item);
+  t.cutSaving();
+  await until(() => idle(t));
+  const seen = ch.lastSeen.leo;
+  t.resumeStopped();
+  expect(t.headingOut().on).toBe(false);
+  const killed = readFileSync(HEADING_OUT_FILE, "utf8");
+  await until(() => idle(t));
+  expect(file().going).toBeUndefined();
+
+  writeFileSync(HEADING_OUT_FILE, killed);
+  const next = team();
+  next.resumeAfterRestart();
+  expect(next.headingOut()).toMatchObject({ on: true });
+  expect(next.headingOut().items.map((i: any) => [i.kind, i.resumed]).sort()).toEqual([["job", undefined], ["reply", undefined]]);
+  expect(ch.lastSeen.leo).toBe(seen); // so Leo reads the message again
+  next.resumeStopped();
+  expect(next.jobRuns.has(`${ch.id}:${item.jobId}`)).toBe(true);
+  expect(next.busy.get("leo")?.channelId).toBe(ch.id);
+  await until(() => idle(next));
+}, 60_000);
+
+for (const wait of [0, 1500])
+  test(`back on before a job has saved, and heading out again ${wait} ms later: it's paused, not finished, and goes on`, async () => {
+    const t = team();
+    const ch = createChannel("out-twice", tmp);
+    t.startJob(ch, "elliot", { title: "Slow", brief: "stub-slow" });
+    await until(() => working(ch));
+    t.headOut();
+    t.resumeStopped();
+    await Bun.sleep(wait);
+    t.headOut();
+    await until(() => saved(t) && idle(t));
+    expect(file().items).toMatchObject([{ kind: "job", state: "paused" }]);
+    t.resumeStopped();
+    expect(t.jobRuns.size).toBe(1);
+    await until(() => idle(t));
+  }, 60_000);
+
+test("back on, heading out again, then the list is sent: nothing it lists runs", async () => {
+  const t = team();
+  const ch = createChannel("out-twice-send", tmp);
+  t.startJob(ch, "elliot", { title: "Slow", brief: "stub-slow" });
+  await until(() => working(ch));
+  t.headOut();
+  t.resumeStopped();
+  t.headOut();
+  t.sendStopped(dmFor(t, "leo"));
+  await until(() => idle(t));
+  expect(ch.jobs[0].status).toBe("stopped");
+  expect(t.jobRuns.size).toBe(0);
+}, 60_000);
+
+test("green means every bubble is posted and on disk, and so is who the reply names", async () => {
+  const t = team();
+  const ch = createChannel("out-green", tmp);
+  const disk = () => JSON.parse(readFileSync(join(DATA, "messages", `${ch.id}.json`), "utf8")).filter((m: any) => m.author === "leo").length;
+  // One that's being written, and one whose bubbles are still coming.
+  t.userMessage(ch, "@Leo stub-bubbles");
+  await until(() => t.busy.has("leo"));
+  let atGreen = -1;
+  t.emit = (e: any) => {
+    if (e.type === "headingOut" && e.headingOut.on && e.headingOut.items.every((i: any) => i.state !== "saving") && atGreen < 0) atGreen = disk();
+  };
+  t.headOut();
+  await until(() => atGreen >= 0);
+  expect(atGreen).toBe(3);
+  await until(() => idle(t));
+  t.resumeStopped();
+  await until(() => idle(t));
+  t.afterReply(ch, "leo", { text: "one\n---\ntwo\n---\nthree", sessionId: "s", isError: false, denials: [] });
+  atGreen = -1;
+  t.headOut();
+  expect(atGreen).toBe(6);
+  await Bun.sleep(2500);
+  expect(texts(ch.id, "leo")).toHaveLength(6); // and none of them twice
+}, 60_000);
+
+test("the list says what a job still needs your OK for, as you answer its cards", () => {
+  const t = team();
+  const ch = createChannel("out-needs", tmp);
+  const { job, msg } = blockedJob(t, ch, "murphy");
+  const second = card(t, ch, job, "Write");
+  t.headOut();
+  const where = () => t.headingOut().items.find((i: any) => i.jobId === job.id).where;
+  expect(where()).toContain("Needs your OK for Bash(ls), Write");
+  t.decide(ch, second.id, "once");
+  expect(where()).toContain("Needs your OK for Bash(ls):");
+  t.decide(ch, msg.id, "denied");
+  expect(where()).not.toContain("Needs your OK");
+});
+
+test("runs a killed server left behind are found by their session, and nothing else is", () => {
+  const ps = [
+    "  11 /bin/claude -p --agent leo --output-format stream-json --verbose --resume aaa --allowedTools Read",
+    "  12 /bin/claude -p --output-format stream-json --session-id bbb",
+    "  13 /bin/claude --resume aaa", // the session, opened in a terminal
+    "  14 /bin/claude -p --output-format stream-json --resume ccc",
+  ].join("\n");
+  expect(runsOn(ps, ["aaa", "bbb"])).toEqual([11, 12]);
+  expect(runsOn(ps, [])).toEqual([]);
+});
+
+test.skipIf(process.platform === "win32")("a run left behind is gone before its session is used again", async () => {
+  const left = Bun.spawn(["sleep", "60"]);
+  // A made-up listing: some sandboxes refuse `ps`.
+  const ps = () => `${left.pid} claude -p --output-format stream-json --resume aaa\n`;
+  stopRunsOn(["bbb"], ps);
+  expect(left.killed || left.exitCode !== null).toBe(false);
+  stopRunsOn(["aaa"], ps);
+  await left.exited;
+  expect(left.signalCode).toBe("SIGTERM");
 });

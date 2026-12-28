@@ -85,6 +85,41 @@ function descendants(pid: number): number[] {
   return all;
 }
 
+/** The runs in a `ps -axo pid=,command=` list that work on one of these sessions. Not one you opened yourself: that has no -p. */
+export function runsOn(ps: string, sessionIds: string[]): number[] {
+  const ids = new Set(sessionIds);
+  return ps.split("\n").flatMap((line) => {
+    const [, pid, command] = line.match(/^\s*(\d+)\s+(.*)$/) ?? [];
+    if (!command || !/ -p /.test(command) || !command.includes("--output-format stream-json")) return [];
+    return [...command.matchAll(/--(?:resume|session-id) (\S+)/g)].some((m) => ids.has(m[1])) ? [Number(pid)] : [];
+  });
+}
+
+/**
+ * Stops the runs a crashed server left behind on these sessions, and waits for them (up to a second), so a session never
+ * gets a second run beside one of them. Windows: its shell ends the whole tree with the server, so there's nothing to look for.
+ */
+export function stopRunsOn(sessionIds: string[], ps = () => Bun.spawnSync(["ps", "-axww", "-o", "pid=,command="]).stdout.toString()) {
+  if (isWindows || !sessionIds.length) return;
+  const signal = (pid: number, s: NodeJS.Signals | 0) => {
+    try {
+      return process.kill(pid, s);
+    } catch {
+      return false; // gone
+    }
+  };
+  let left: number[] = [];
+  try {
+    left = runsOn(ps(), sessionIds);
+    left = left.flatMap((p) => [p, ...descendants(p)]); // if this fails, the runs themselves are still stopped
+  } catch (e) {
+    console.error("Looking for runs left behind failed:", e);
+  }
+  for (const p of left) signal(p, "SIGTERM");
+  for (let i = 0; i < 20 && (left = left.filter((p) => signal(p, 0))).length; i++) Bun.sleepSync(50);
+  for (const p of left) signal(p, "SIGKILL");
+}
+
 /**
  * Stops a run and what it started. Never throws: it is also called from timers. Windows has no `ps`, but taskkill /T ends
  * the whole tree. Elsewhere Claude Code ends its own shells; anything still up after that is stopped too.

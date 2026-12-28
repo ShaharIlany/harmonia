@@ -2,14 +2,18 @@
 (() => {
   const { S, $, api, esc, byId, toast, openChannel, chLabel, currentChannel } = window.TeamApp;
   const dialog = $("out-dialog");
-  const STATE = { saving: "Saving…", paused: "Stopped", cut: "Cut off", done: "Finished by itself", card: "Waiting for your OK" };
+  const STATE = { saving: "Saving…", paused: "Stopped", cut: "Cut off", done: "Finished by itself", failed: "Failed", card: "Waiting for your OK" };
   let picked = ""; // the select's agent, once you've touched it: an update mustn't put it back
   let leftOut = null; // what "Resume everything" couldn't resume, until the list closes
 
   const out = () => S.headingOut || { on: false, items: [] };
   const saving = () => out().items.filter((i) => i.state === "saving").length;
 
+  // Never green then: closing now would lose something, or already has.
+  const trouble = () => (out().unsaved ? "Couldn't save the list: don't close Harmonia yet" : out().damaged ? `${out().items.length ? "Part of the" : "The"} list of what stopped couldn't be read` : "");
+
   function barText() {
+    if (trouble()) return trouble();
     const all = out().items.length;
     const n = saving();
     return n ? `Heading out: ${all - n} of ${all} stopped, ${n} still saving` : "All saved, safe to close";
@@ -22,7 +26,8 @@
     btn.setAttribute("aria-pressed", String(on));
     btn.title = on ? "Heading out is on: show the list" : "Heading out: save what the teammates are doing and pause it all";
     $("out-bar").hidden = !on;
-    $("out-bar").classList.toggle("ok", on && !saving());
+    $("out-bar").classList.toggle("ok", on && !saving() && !trouble());
+    $("out-bar").classList.toggle("bad", on && !!trouble());
     // Only when it changed: a screen reader reads it out each time.
     if (on && $("out-text").textContent !== barText()) $("out-text").textContent = barText();
     const c = currentChannel();
@@ -40,8 +45,8 @@
     return `<li>
       <div class="out-top">
         ${c ? `<button type="button" class="out-chat" data-out-open="${c.id}">${esc(chLabel(c))}</button>` : `<span class="out-chat">${esc(i.chat)}</span>`}
-        <span class="out-who">${esc(t ? t.name : i.agentId)}</span>
-        <span class="badge${i.state === "saving" || i.state === "card" ? " warn" : ""}">${state}</span>
+        <span class="out-who">${esc(t ? t.name : i.agentId || "Nobody yet")}</span>
+        <span class="badge${i.state === "saving" || i.state === "card" || i.state === "failed" ? " warn" : ""}">${state}</span>
       </div>
       <div class="out-what" dir="auto">${esc(i.what)}</div>
       <div class="out-where">${where}</div>
@@ -55,7 +60,11 @@
     const focus = document.activeElement?.closest?.("#out-list li");
     const at = focus ? [...$("out-list").children].indexOf(focus) : -1;
     $("out-title").textContent = barText();
-    $("out-hint").textContent = items.length
+    $("out-hint").textContent = out().unsaved
+      ? "The disk may be full. Harmonia tries again every few seconds. If it closes before that works, this list is lost."
+      : out().damaged
+      ? `Look in the chats for jobs that stopped and aren't listed here. The damaged list is in Harmonia's data folder, as ${out().damaged}.`
+      : items.length
       ? "The list waits here, also after a restart, until you're back."
       : "Nothing was running. It stays on until you're back.";
     $("out-list").innerHTML = items.map(row).join("");
@@ -73,7 +82,7 @@
     leftOut = null;
     picked = "";
     $("out-error").textContent = "";
-    $("out-foot").hidden = false;
+    $("out-resume").hidden = false;
     renderList(out().items);
     if (!dialog.open) dialog.showModal();
   }
@@ -125,7 +134,7 @@
       $("out-title").textContent = "Back on, except for these";
       $("out-hint").textContent = "These couldn't be resumed:";
       $("out-list").innerHTML = skipped.map((s) => `<li dir="auto">${esc(s)}</li>`).join("");
-      $("out-saving").hidden = $("out-foot").hidden = true;
+      $("out-saving").hidden = $("out-resume").hidden = $("out-send-row").hidden = true; // Close stays
     }),
   );
   $("out-send").addEventListener("click", () =>

@@ -28,6 +28,7 @@ export type RunResult = {
   firstInput?: number; // input size of the run's first API call: what it carries before it has done anything
   denials: Denial[];
   answered?: boolean; // it gave its answer, even if it was stopped or closed after that
+  last?: string; // the last of its answers: `text` has them all
   /**
    * It ended a turn well, but another one (for a message, or a background task that ended) didn't end in a good result:
    * the errors those turns gave, how the run itself ended if that was in the middle of one, the ids of the messages it
@@ -345,6 +346,7 @@ export function runAgent(o: RunOptions): Run {
     let midTurn = false; // a turn has started, and its result isn't in
     let turnError: string | undefined; // the last turn's, when it ended in an error
     let readThisTurn: string[] = []; // messages read since the last result
+    let last = ""; // the last answer
     let good = false; // a turn ended in a good result, even one without text
     // The turns with the prompt or a message that ended in an error, whatever came after.
     const failed = { errors: [] as string[], messages: [] as string[], prompt: false };
@@ -421,7 +423,10 @@ export function runAgent(o: RunOptions): Run {
           final = ev;
           midTurn = false;
           const text = String(ev.result ?? "").trim();
-          if (text && !ev.is_error && !answers.includes(text)) answers.push(text);
+          if (text && !ev.is_error) {
+            last = text;
+            if (!answers.includes(text)) answers.push(text);
+          }
           turnError = ev.is_error ? text || (ev.errors ?? []).join("\n") || String(ev.subtype ?? "error") : undefined;
           if (!ev.is_error) good = true;
           else if (firstResult || readThisTurn.length) {
@@ -473,6 +478,7 @@ export function runAgent(o: RunOptions): Run {
       firstInput,
       denials: [...denials.values()],
       answered: answers.length > 0,
+      ...(last && { last }),
       ...(cutOff && { cutOff }),
       ...(leftRunning && { leftRunning, closedAfter }),
     };
@@ -546,7 +552,27 @@ function stubRun(o: RunOptions): Run {
     await Bun.sleep(900);
     const base = { sessionId: o.sessionId, isError: false, cost: 0.004, tokens: 21000, inputTotal: 20800, cacheRead: o.resume ? 20000 : 0, context: 21000 };
     if (stopped) return { ...base, text: "(stopped)", denials: [] };
-    if (saved) return { ...base, text: "PAUSED\n(stub) Done: read the README and the log. Left: the change itself. Nothing is half done.", denials: [] };
+    const asks = lastLine.match(/stub-permission: (.+)/)?.[1];
+    if (asks && !o.chat) {
+      const denials = new Map<string, Denial>();
+      for (const a of asks.split(";")) {
+        const [tool, ...rest] = a.trim().split(" ");
+        addDenial(denials, tool, { command: rest.join(" ") });
+      }
+      stubRefused.set(o.sessionId, [...denials.values()]);
+    }
+    const refused = (stubRefused.get(o.sessionId) ?? []).filter((d) => !o.allowedTools.includes(d.rule));
+    if (!o.chat && /stub-fail/.test(o.prompt)) return { ...base, isError: true, text: "(stub) The connection dropped.", denials: [] };
+    if (saved && /stub-report-heading/.test(o.prompt)) return { ...base, text: "PAUSED\nOne step left.\n\n## FINISHED\nThe first step.", denials: [] };
+    if (saved) return { ...base, text: "PAUSED\n(stub) Done: read the README and the log. Left: the change itself. Nothing is half done.", denials: refused };
+    // "stub-open": the job has answered, and a dev server it started keeps it open until it's stopped.
+    if (!o.chat && /stub-open/.test(o.prompt)) {
+      const text = "(stub) All done, and the server is up.";
+      o.onText?.(text);
+      o.onAnswered?.(["bun dev"], Date.now() + LINGER_MS);
+      while (!stopped) await Bun.sleep(50);
+      return { ...base, text, answered: true, denials: [] };
+    }
     if (o.chat && o.prompt.includes(OUT_NOTE)) return { ...base, text: "(stub) Noted. I'll start nothing now.", denials: [] };
     if (o.chat && lastLine.includes("(event)") && /finished|failed/.test(lastLine))
       return { ...base, text: "(stub) The job is done. Report's in the card above.", denials: [] };
@@ -563,16 +589,6 @@ function stubRun(o: RunOptions): Run {
     }
     if (/stub-bubbles/.test(lastLine)) return { ...base, text: "found it\n---\n`paths.ts:36` defaults to the home folder\n---\nwant me to change it?", denials: [] };
     if (o.chat && /\bjob\b/i.test(lastLine)) return { ...base, text: "(stub) On it, I started a job.", denials: [] };
-    const asks = lastLine.match(/stub-permission: (.+)/)?.[1];
-    if (asks && !o.chat) {
-      const denials = new Map<string, Denial>();
-      for (const a of asks.split(";")) {
-        const [tool, ...rest] = a.trim().split(" ");
-        addDenial(denials, tool, { command: rest.join(" ") });
-      }
-      stubRefused.set(o.sessionId, [...denials.values()]);
-    }
-    const refused = (stubRefused.get(o.sessionId) ?? []).filter((d) => !o.allowedTools.includes(d.rule));
     if (refused.length) return { ...base, text: `(stub) I was refused ${refused.map((d) => d.summary).join(", ")}. Can I?`, denials: refused };
     if (/stub-permission/.test(lastLine) && !asks && !o.allowedTools.length)
       return { ...base, text: "I need to run the tests for this, can I?", denials: [{ tool: "Bash", rule: "Bash(bun test)", summary: "Bash: bun test" }] };

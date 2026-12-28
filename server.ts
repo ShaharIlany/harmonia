@@ -177,13 +177,17 @@ if (liveSettings().tunnelOn === true) {
   if (err) console.error(`[tunnel] couldn't be reopened: ${err}`);
 }
 process.on("exit", () => tunnel.exit());
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.exit(), process.exit(0)));
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (slack.stop(), tunnel.exit(), void team.quit().catch((e) => console.error("Stopping the runs failed:", e)).finally(() => process.exit(0))));
 
 // Over-the-air updates (updates.ts). "Restart to update" restarts now: whatever is working is written down first and
 // picked up again by the next build. An automatic install waits until no teammate or job is working.
 const working = () => team.sessions().filter((s) => s.busyIn).length + allChannels().reduce((n, c) => n + c.jobs.filter((j) => j.status === "running").length, 0);
 startUpdates({ notify: (update) => broadcast({ type: "appUpdate", update }), busy: working, beforeRestart: () => team.closeForRestart() });
-team.resumeAfterRestart();
+try {
+  team.resumeAfterRestart();
+} catch (e) {
+  console.error("Picking up what the last run left failed:", e); // it opens anyway
+}
 
 // Plan usage (5-hour and weekly windows): every run reports it, and a tiny probe fills it in when nothing ran lately.
 let usage: Usage | undefined;
@@ -534,7 +538,8 @@ Bun.serve({
         if (!teammate(id)) return json({ error: "No such teammate." }, 404);
         if (!team.headingOut().on) return json({ error: "Already back on." }, 409);
         const ch = openDm(id);
-        team.sendStopped(ch);
+        const err = team.sendStopped(ch);
+        if (err) return json({ error: err }, 500);
         return json({ channelId: ch.id });
       }
 

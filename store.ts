@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA } from "./paths";
 import type { Attachment } from "./attachments";
@@ -40,6 +40,7 @@ export type Message = {
     routeWhy?: string;
     routeBy?: "mozart" | "rule"; // who decided routedTo: the channel's Mozart, or a rule when Mozart failed or isn't running
     jobId?: string; // kind "job": the card for that job
+    headingOut?: number; // author "system": the list of what stopped for the "Heading out" that began then (Team.sendStopped)
     retried?: boolean; // kind "error": Try again was used
     // author "system": the chat paused after too many handoffs. `agents`: the teammates it held back, which Continue wakes,
     // each with the message it was woken for (its answer goes in that one's Slack thread). "replied": you wrote first.
@@ -205,13 +206,24 @@ for (const f of readdirSync(MSG_DIR)) {
 // One write at a time per file, latest content wins. A save goes to `<name>.tmp` and is renamed over the file, so a crash
 // leaves either the old file or the new one, never half of one.
 const queues = new Map<string, Promise<unknown>>();
-async function atomicWrite(path: string, text: string) {
+const unwritten = new Map<string, () => unknown>(); // saves asked for that aren't on disk yet
+const writes = new Map<string, number>(); // how often each file was serialized, to tell a write that has been overtaken
+const serialize = (path: string, data: () => unknown) => {
+  writes.set(path, (writes.get(path) ?? 0) + 1);
+  return JSON.stringify(data(), null, 1);
+};
+async function atomicWrite(path: string, data: () => unknown) {
   const tmp = `${path}.tmp`;
+  const asked = unwritten.get(path);
+  const text = serialize(path, data);
+  const mine = writes.get(path);
   await Bun.write(tmp, text);
   // On Windows the rename can fail for a moment when something else (antivirus, a sync client) has the file open.
   for (let attempt = 1; ; attempt++) {
+    if (writes.get(path) !== mine) return; // saveNow wrote something newer meanwhile
     try {
       renameSync(tmp, path);
+      if (unwritten.get(path) === asked) unwritten.delete(path);
       return;
     } catch (e) {
       if (attempt >= 6) throw e;
@@ -220,10 +232,28 @@ async function atomicWrite(path: string, text: string) {
   }
 }
 function write(path: string, data: () => unknown) {
+  unwritten.set(path, data);
   const next = (queues.get(path) ?? Promise.resolve())
-    .then(() => atomicWrite(path, JSON.stringify(data(), null, 1)))
+    .then(() => atomicWrite(path, data))
     .catch((e) => console.error(`[store] saving ${path} failed:`, e));
   queues.set(path, next);
+}
+
+/** Writes every save still in the queue right away, for when it has to be on disk before what comes next. False when one couldn't be. */
+export function saveNow(): boolean {
+  let ok = true;
+  for (const [path, data] of unwritten) {
+    const tmp = path.replace(/\.json$/, ".now.json.tmp"); // its own: a queued save may be writing the usual one
+    try {
+      writeFileSync(tmp, serialize(path, data));
+      renameSync(tmp, path);
+      unwritten.delete(path);
+    } catch (e) {
+      ok = false;
+      console.error(`[store] saving ${path} failed:`, e);
+    }
+  }
+  return ok;
 }
 
 export const saveAgentSessions = () => write(SESSIONS, () => agentSessions);

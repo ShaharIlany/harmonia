@@ -234,22 +234,32 @@ Jobs and memories stay.
   point, leave their files as they are and report what's done and what's
   left; it approves nothing, so nobody commits or sends because of it. A reply
   that's being written gets to finish, and messages and reports a teammate
-  hadn't got to wait. A bar over every chat counts them ("Heading out: 3 of 5
+  hadn't got to wait, also one Mozart was still choosing someone for. A job
+  that had already answered, and was only held open by something it left
+  running, is closed and counts as done. A bar over every chat counts them ("Heading out: 3 of 5
   stopped, 2 still saving") and turns green when it's safe to close. After 5
   minutes whoever is left is stopped, with the last known step in the list.
-  Click the bar for the list: chat, teammate, what stopped, where it was.
+  Click the bar for the list: chat, teammate, what stopped, where it was, or
+  that it failed.
   - While it's on, you can write as usual, and the teammates answer briefly.
     No job starts or goes on, whoever asks (a teammate, a card, Try again,
     Slack, MCP). Allow on a card is kept, and the job goes on with it later.
   - It stays on until you turn it off, also after a restart, an update or a few
     days: the list is `heading-out.json` in the data folder, written as each
-    one reports.
+    one reports. If it can't be written (a full disk), the bar says so in red
+    and Harmonia keeps trying. If it can't be read at the next start, the bar
+    says that too, keeps the lines that still make sense, and a copy stays
+    beside it (`heading-out.json.corrupt-…`).
+  - A job that was refused a tool before it paused shows its Allow / Deny card
+    as usual. Resumed without an answer, it goes on without that tool.
   - **Resume everything** continues each job in its own chat and session, and
     wakes whoever was cut off or had messages waiting. If the app closes
-    halfway, what hadn't gone on yet is still in the list. An archived chat, or
-    a chat or teammate that's gone, is left out, and the list says so.
+    halfway, or in the first 10 seconds after, what was still going comes back in
+    the list. An archived chat, or a chat or teammate that's gone, is left out,
+    and the list says so.
   - **Send the list to …** resumes nothing: the teammate you pick gets the list
-    in your DM with it, and is the pick next time (Emily at first).
+    in your DM with it, and is the pick next time (Emily at first). The list is
+    cleared only once that message is saved.
 - **Job status updates:** every 5 minutes while a job runs
   (`HARMONIA_STATUS_MINUTES`), its teammate posts what's happening, what's
   done and what the job is waiting for. A one-shot Haiku call (`quickAnswer`

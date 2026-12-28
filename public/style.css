@@ -546,6 +546,7 @@ details.report .md { margin-top: 8px; padding: 10px 12px; border-radius: 8px; ba
 /* oklab: in oklch the grey background's hue turns the green pink */
 .out-bar { --c: var(--warning); flex: none; border-bottom: 1px solid color-mix(in oklab, var(--c) 45%, transparent); background: color-mix(in oklab, var(--c) 18%, var(--background)); }
 .out-bar.ok { --c: var(--success); }
+.out-bar.bad { --c: var(--destructive); }
 .out-bar button { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 16px; border: 0; background: none; font-size: 13px; font-weight: 500; cursor: pointer; }
 .out-bar button:hover { background: color-mix(in oklab, var(--c) 12%, transparent); }
 .out-bar button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }

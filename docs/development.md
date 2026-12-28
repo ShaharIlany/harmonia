@@ -26,6 +26,7 @@ nothing outside a temp folder is touched). No workflow runs them: run them yours
 `start a job stub-permission: Write /a; Write /b; Bash ls` starts a job that is refused those tools, a card each,
 until you allow them. Nothing runs, so any tool's name will do. `stub-slow` in a job's
 message makes the job last about 20 seconds, and with `stub-deaf` it ignores "Heading out".
+`stub-open` makes a job answer and then stay open, as with a dev server it left running, and `stub-fail` makes it fail.
 
 ## Trying a change before it's merged
 
