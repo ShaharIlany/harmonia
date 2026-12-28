@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { STUB_PROJECTS, projectSlug } from "./projects";
 import { USER_NAME } from "./roster";
+import { OUT_NOTE, SAVE_PROMPT } from "./heading-out";
 import { setting } from "./env";
 import { guarded, PROTECTED_NOTE } from "./sandbox";
 import { recordResult, runCost, type RunKind, type RunRecord } from "./usage";
@@ -482,9 +483,10 @@ export function runAgent(o: RunOptions): Run {
 
 /**
  * A stub job's session file, in Claude Code's format and place (under the stub's own projects folder), a step at a time,
- * so the transcript panel has something to follow. "stub-slow" in the brief makes it 30 steps, about 20 seconds.
+ * so the transcript panel has something to follow. "stub-slow" in the brief makes it 30 steps, about 20 seconds. True
+ * when it stopped because you're heading out; with "stub-deaf" in the brief it never reads that request.
  */
-async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { id: string; text: string }[]) {
+async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { id: string; text: string }[]): Promise<boolean> {
   const dir = join(STUB_PROJECTS, projectSlug(o.cwd));
   const file = join(dir, `${o.sessionId}.jsonl`);
   const subs = join(dir, o.sessionId, "subagents");
@@ -498,9 +500,11 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { 
     await Bun.sleep(i === 1 ? 300 : 650);
     if (i === 1 && !stopped()) o.onPromptRead?.();
     for (const m of stopped() ? [] : inbox.splice(0)) {
+      if (m.text === SAVE_PROMPT && /stub-deaf/.test(o.prompt)) continue;
       // As Claude Code saves a message that arrives mid-turn.
       put(file, JSON.stringify({ type: "attachment", timestamp: new Date().toISOString(), attachment: { type: "queued_command", commandMode: "prompt", prompt: m.text } }) + "\n");
       o.onMessageRead?.(m.id);
+      if (m.text === SAVE_PROMPT) return true;
     }
     put(file, line("assistant", [{ type: "text", text: `step ${i}: looking at **README.md** and running a command.` }]));
     put(file, line("assistant", [{ type: "tool_use", id: `toolu_${i}`, name: "Bash", input: { command: `git log -n ${i}` } }]));
@@ -518,6 +522,7 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { 
     }
   }
   put(file, line("assistant", [{ type: "text", text: "done: nothing to change." }]));
+  return false;
 }
 
 /** What a stub job was refused ("stub-permission: Write /a; Bash ls"), by session: it's refused that again until it's allowed. */
@@ -533,13 +538,16 @@ function stubRun(o: RunOptions): Run {
     // "stub-slow": a hold-on line, then a tool call, then 4 s of work, so the line shows.
     if (/stub-slow/.test(lastLine)) (o.onText?.("checking"), o.onTool?.("Bash", { command: "git log" }), await Bun.sleep(4000));
     o.onActivity("Read: README.md");
-    if (!o.chat && !o.mode && !o.ephemeral) await writeStubSession(o, () => stopped, inbox);
+    let saved = false;
+    if (!o.chat && !o.mode && !o.ephemeral) saved = await writeStubSession(o, () => stopped, inbox);
     else await Bun.sleep(900);
     working = false;
     o.onActivity("Bash: git status");
     await Bun.sleep(900);
     const base = { sessionId: o.sessionId, isError: false, cost: 0.004, tokens: 21000, inputTotal: 20800, cacheRead: o.resume ? 20000 : 0, context: 21000 };
     if (stopped) return { ...base, text: "(stopped)", denials: [] };
+    if (saved) return { ...base, text: "PAUSED\n(stub) Done: read the README and the log. Left: the change itself. Nothing is half done.", denials: [] };
+    if (o.chat && o.prompt.includes(OUT_NOTE)) return { ...base, text: "(stub) Noted. I'll start nothing now.", denials: [] };
     if (o.chat && lastLine.includes("(event)") && /finished|failed/.test(lastLine))
       return { ...base, text: "(stub) The job is done. Report's in the card above.", denials: [] };
     if (/stub-react/.test(lastLine)) return { ...base, text: "👍", denials: [] };

@@ -332,6 +332,8 @@
 
   function msgHtml(m, prev) {
     if (m.author === "system") {
+      // Several lines: what stopped while you were heading out (listMessage in heading-out.ts).
+      if (m.text.includes("\n")) return `<div class="msg sys" data-id="${m.id}"><div class="md text" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}</div></div>`;
       // A pause after too many handoffs: Continue wakes the teammates it held back, like a reply would.
       const p = m.meta && m.meta.paused;
       const go = p ? (p.status === "pending" ? ` <button class="btn default sm" data-continue="${m.id}">Continue</button>` : ` <button class="btn" disabled>${p.status === "replied" ? "You replied" : "Continued"}</button>`) : "";
@@ -1011,7 +1013,7 @@
     const r = e.target.closest("[data-retry]");
     if (r) {
       r.disabled = true;
-      return api(`/api/channels/${S.current}/retry`, { messageId: r.dataset.retry }).catch((err) => toast(err.message));
+      return api(`/api/channels/${S.current}/retry`, { messageId: r.dataset.retry }).catch((err) => ((r.disabled = false), toast(err.message)));
     }
     cardClick(e);
   });
@@ -1446,7 +1448,7 @@
     store.set("harmonia:channel", id);
     showView("channel");
     const c = currentChannel();
-    $("input").placeholder = `Message ${chLabel(c)}`;
+    $("input").placeholder = window.HeadingOut.placeholder(c);
     renderSubtitle();
     renderStatus();
     renderTask();
@@ -2051,7 +2053,10 @@
   }
 
   function onEvent(e) {
-    if (e.type === "message") {
+    if (e.type === "headingOut") {
+      S.headingOut = e.headingOut;
+      window.HeadingOut.render();
+    } else if (e.type === "message") {
       (S.msgs[e.channelId] ||= []);
       if (S.msgs[e.channelId].some((m) => m.id === e.message.id)) return;
       S.msgs[e.channelId].push(e.message);
@@ -2177,6 +2182,7 @@
     S.models = st.models;
     S.efforts = st.efforts;
     S.sessions = st.sessions;
+    S.headingOut = st.headingOut;
     window.TEAM_TASK_BASE = st.clickupWorkspace ? `https://app.clickup.com/t/${st.clickupWorkspace}/` : "";
     window.TEAM_TASK_PREFIX = st.clickupTaskPrefix || "";
     S.defaultPermissionMode = st.defaultPermissionMode;
@@ -2207,6 +2213,7 @@
     const saved = store.get("harmonia:channel");
     const live = S.channels.filter((c) => c.status !== "archived");
     await openChannel(S.channels.some((c) => c.id === saved) ? saved : (live[0] || S.channels[0]).id);
+    window.HeadingOut.render();
     refreshCli();
     // Something Harmonia needs is missing: open the page that says what.
     api("/api/setup").then((r) => r.checks.some((c) => !c.ok && !c.info) && openSetup()).catch(() => {});

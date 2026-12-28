@@ -229,6 +229,27 @@ Jobs and memories stay.
   and offers Continue. "Pause the chat after" on the settings page
   (`pauseAfterTurns`) changes the number or turns the pause off; a new number
   counts from your next message or Continue, Off applies at once.
+- **Heading out:** the button beside the theme button is for when you leave,
+  go to sleep or restart the Mac. Running jobs are asked to stop at a safe
+  point, leave their files as they are and report what's done and what's
+  left; it approves nothing, so nobody commits or sends because of it. A reply
+  that's being written gets to finish, and messages and reports a teammate
+  hadn't got to wait. A bar over every chat counts them ("Heading out: 3 of 5
+  stopped, 2 still saving") and turns green when it's safe to close. After 5
+  minutes whoever is left is stopped, with the last known step in the list.
+  Click the bar for the list: chat, teammate, what stopped, where it was.
+  - While it's on, you can write as usual, and the teammates answer briefly.
+    No job starts or goes on, whoever asks (a teammate, a card, Try again,
+    Slack, MCP). Allow on a card is kept, and the job goes on with it later.
+  - It stays on until you turn it off, also after a restart, an update or a few
+    days: the list is `heading-out.json` in the data folder, written as each
+    one reports.
+  - **Resume everything** continues each job in its own chat and session, and
+    wakes whoever was cut off or had messages waiting. If the app closes
+    halfway, what hadn't gone on yet is still in the list. An archived chat, or
+    a chat or teammate that's gone, is left out, and the list says so.
+  - **Send the list to …** resumes nothing: the teammate you pick gets the list
+    in your DM with it, and is the pick next time (Emily at first).
 - **Job status updates:** every 5 minutes while a job runs
   (`HARMONIA_STATUS_MINUTES`), its teammate posts what's happening, what's
   done and what the job is waiting for. A one-shot Haiku call (`quickAnswer`

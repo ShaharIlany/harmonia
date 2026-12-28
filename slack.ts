@@ -1594,7 +1594,7 @@ export class SlackBridge {
       return this.postAs(USER_LOOK, link.conversationId, { markdown: text }, { thread: root, ref });
     }
     const thread = this.threadOf(link, ch, m);
-    if (m.author === "system") return this.postAs(undefined, link.conversationId, card(m, ch) ?? { markdown: `_${m.text}_` }, { thread, ref });
+    if (m.author === "system") return this.postAs(undefined, link.conversationId, card(m, ch) ?? { markdown: m.text.includes("\n") ? m.text : `_${m.text}_` }, { thread, ref });
     const t = teammate(m.author);
     if (!t) return;
     const text = relayText(m, ch);

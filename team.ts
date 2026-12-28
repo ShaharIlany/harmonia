@@ -21,6 +21,7 @@ import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief,
 import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, allowCovers, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
 import { statusPrompt } from "./status-prompt";
+import { BACK_PROMPT, OUT_NOTE, OUT_REFUSED, SAVE_PROMPT, SAVE_WITHIN, headingOutView, isOpen, listMessage, readHeadingOut, savedReport, writeHeadingOut, type HeadingOutView, type StoppedItem } from "./heading-out";
 import {
   CLAUDE_PERMISSION_MODE,
   addMessage,
@@ -66,7 +67,8 @@ export type Event =
   | { type: "activity"; channelId: string; agentId: string; status: string | null }
   | { type: "channel"; channel: Channel }
   | { type: "job"; channelId: string; job: Job }
-  | { type: "sessions"; sessions: SessionView[] };
+  | { type: "sessions"; sessions: SessionView[] }
+  | { type: "headingOut"; headingOut: HeadingOutView };
 
 type Emit = (e: Event) => void;
 
@@ -118,9 +120,10 @@ type ChatTools = { startJob(input: any): string; checkJobs(): string; readJob(jo
 /**
  * A teammate's chat turn while it runs. `seen` and `events`: what it was given to read, to give again if it's cut off.
  * `restart`: your new message sent it to the same teammate, so the turn is dropped and run again. `started`: the jobs it
- * started meanwhile, which the new turn is told about.
+ * started meanwhile, which the new turn is told about. `item`: its line in the "Heading out" list, and `cut`: it didn't
+ * end in time for that.
  */
-type Busy = { channelId: string; stop: () => void; activity?: string; seen?: number; events: string[]; answers?: string; restart?: boolean; started: string[] };
+type Busy = { channelId: string; stop: () => void; activity?: string; seen?: number; events: string[]; answers?: string; restart?: boolean; started: string[]; item?: StoppedItem; cut?: boolean };
 
 /**
  * What was working when an update restarted the app (Team.closeForRestart), for the next build to pick up
@@ -160,6 +163,12 @@ export class Team {
   private tidying = new Set<string>(); // channels being tidied now
   private splitting = new Set<string>(); // asks Mozart is splitting, or failed to split since the app started
   private closing = false; // an update is restarting the app: runs that end now leave no trace, and nobody is woken
+
+  private out = readHeadingOut(); // "Heading out" (heading-out.ts): on or off, and what stopped
+  private outJobs = new Map<Job, { item: StoppedItem; asked: string; read?: boolean; cut?: boolean }>(); // jobs asked to stop for it
+  private goOn = new Set<Job>(); // you came back before these had stopped: they go on once they have
+  private saveWithin = SAVE_WITHIN;
+  private saveTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private emit: Emit,
@@ -463,6 +472,11 @@ export class Team {
           this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${job.id} "${job.title}" had already ended, so that changes nothing for it.`);
           return this.wake(ch, job.agentId);
         }
+        // You allowed another of its cards while heading out: it goes on with that one.
+        if (this.out.items.some((i) => i.jobId === job.id && i.channelId === ch.id && !i.resumed && i.allow?.length)) {
+          this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}. Job ${job.id} "${job.title}" goes on without it once ${USER_NAME} is back.`);
+          return this.wake(ch, job.agentId);
+        }
         // Another of its cards still waits: allowing that one runs the job again, so it isn't over.
         const waits = messages.get(ch.id)!.map((m) => m.meta?.permission).filter((q) => q?.jobId === job.id && q.status === "pending");
         if (waits.length) {
@@ -473,10 +487,12 @@ export class Team {
         job.endedAt = Date.now();
         this.emitJob(ch, job);
         this.queueEvent(ch, job.agentId, `${USER_NAME} denied ${p.rule}, so job ${job.id} "${job.title}" stopped.`);
+        this.settle(this.jobItem(ch, job), "done", `You denied ${p.rule}, so it stopped.`);
         return this.wake(ch, job.agentId);
       }
       if (decision === "once") job.allowed.push(p.rule);
-      return this.runJob(ch, job, allowedPrompt([p.rule]), true);
+      if (this.out.on) this.post(ch, { author: "system", text: `Noted. Job ${job.id} goes on with ${p.rule} once "Heading out" is off.` });
+      return this.runJob(ch, job, allowedPrompt([p.rule]), true, undefined, [], [p.rule]);
     }
     if (decision === "denied") return;
     this.startCount(ch);
@@ -508,11 +524,15 @@ export class Team {
         : `${USER_NAME} denied ${names}. Do without ${r.tools.length > 1 ? "them" : "it"}, or ask what they'd prefer.`,
     );
     this.startCount(ch);
-    this.wake(ch, r.agentId);
+    if (this.out.on) {
+      this.park(ch, r.agentId); // it can use them once you're back
+      this.saveOut();
+    } else this.wake(ch, r.agentId);
   }
 
   /** "Try again" on an error message: rerun that teammate on everything since its last good reply. */
-  retry(ch: Channel, messageId: string) {
+  retry(ch: Channel, messageId: string): string | undefined {
+    if (this.out.on) return OUT_REFUSED;
     const all = messages.get(ch.id) ?? [];
     const i = all.findIndex((m) => m.id === messageId);
     const err = all[i];
@@ -563,6 +583,7 @@ export class Team {
    * Code could outlive the server and still be writing to the session the next build resumes.
    */
   closeForRestart() {
+    if (this.out.on) return this.closeHeadingOut();
     const r: Resume = {
       at: Date.now(),
       turns: [...this.busy].map(([agentId, b]) => ({ channelId: b.channelId, agentId, seen: b.seen, events: b.events, answers: b.answers })),
@@ -580,6 +601,11 @@ export class Team {
 
   /** On start: picks up what an update's restart cut off (closeForRestart). */
   resumeAfterRestart() {
+    // Heading out is still on: nothing resumes until you say so, whatever restarted the app.
+    if (this.out.on) {
+      rmSync(RESUME_FILE, { force: true });
+      return this.cutSaving();
+    }
     if (!existsSync(RESUME_FILE)) return;
     let r: Resume;
     try {
@@ -617,11 +643,7 @@ export class Team {
     }
     for (const { ch, job } of jobs) {
       note(ch.id, `${nameOf(job.agentId)}'s job ${job.id}`);
-      // What its chat side sent it: the messages it hadn't read, or all of them if it starts over from its brief.
-      const sent = job.messages ?? [];
-      const withMessages = (prompt: string, list: JobMessage[]) => [prompt, ...list.map((m) => composeJobMessage(job.agentId, m))].join("\n\n");
-      const unread = sent.filter((m) => !m.read);
-      this.runJob(ch, job, withMessages(JOB_RESUME_PROMPT, unread), true, withMessages(job.brief, sent), unread);
+      this.pickUpJob(ch, job, JOB_RESUME_PROMPT);
     }
     saveChannels();
     for (const [channelId, what] of picked) {
@@ -645,6 +667,269 @@ export class Team {
       const ch = channels.get(channelId);
       if (ch && teammate(agentId)) this.wake(ch, agentId);
     }
+  }
+
+  /** Runs a job again on its session, after it was cut off or stopped to be continued. */
+  private pickUpJob(ch: Channel, job: Job, prompt: string) {
+    // What its chat side sent it: the messages it hadn't read, or all of them if it starts over from its brief.
+    const sent = job.messages ?? [];
+    const withMessages = (text: string, list: JobMessage[]) => [text, ...list.map((m) => composeJobMessage(job.agentId, m))].join("\n\n");
+    const unread = sent.filter((m) => !m.read);
+    this.runJob(ch, job, withMessages(prompt, unread), true, withMessages(job.brief, sent), unread);
+  }
+
+  // ---------- Heading out (heading-out.ts) ----------
+
+  headingOut = () => headingOutView(this.out);
+
+  private saveOut() {
+    writeHeadingOut(this.out);
+    this.emit({ type: "headingOut", headingOut: this.headingOut() });
+  }
+
+  private addItem(ch: Channel, agentId: string, item: Omit<StoppedItem, "id" | "channelId" | "chat" | "agentId">): StoppedItem {
+    const full = { id: crypto.randomUUID(), channelId: ch.id, chat: ch.dm ? `DM with ${nameOf(ch.dm)}` : `#${ch.name}`, agentId, ...item };
+    this.out.items.push(full);
+    return full;
+  }
+
+  private jobItem(ch: Channel, job: Job) {
+    return this.out.on ? this.out.items.find((i) => i.jobId === job.id && i.channelId === ch.id && !i.resumed) : undefined;
+  }
+
+  /** What an item says now, on disk at once: if the Mac dies halfway, what's in is kept. Nothing once you're back. */
+  private settle(item: StoppedItem | undefined, state: StoppedItem["state"], where?: string) {
+    if (!item || !this.out.on || !this.out.items.includes(item)) return;
+    item.state = state;
+    if (where?.trim()) item.where = clip(where.trim(), 4000);
+    if (!this.saving().length) clearTimeout(this.saveTimer);
+    this.saveOut();
+  }
+
+  private saving = () => this.out.items.filter((i) => i.state === "saving");
+
+  /**
+   * You're heading out: running jobs are asked to stop at a safe point and report, replies get to finish, and what waits
+   * for a teammate waits on. After `saveWithin` the rest is stopped where it is. Pressed again, it changes nothing.
+   */
+  headOut() {
+    if (this.out.on) return;
+    this.out = { on: true, since: Date.now(), items: [], sendTo: this.out.sendTo };
+    for (const [agentId, b] of this.busy) {
+      const ch = channels.get(b.channelId);
+      if (!ch) continue;
+      const asked = b.answers && messages.get(ch.id)?.find((m) => m.id === b.answers);
+      b.item = this.addItem(ch, agentId, { kind: "reply", what: "A reply", where: asked ? `Answering: ${clip(asked.text, 300)}` : "Going over what's new in the chat.", state: "saving", seen: b.seen, answers: b.answers, events: b.events });
+    }
+    this.parkWaiting();
+    for (const ch of channels.values()) {
+      for (const job of ch.jobs) {
+        const what = `Job ${job.id}: ${job.title}`;
+        if (job.status === "blocked") {
+          const rules = (messages.get(ch.id) ?? []).map((m) => m.meta?.permission).filter((q) => q?.jobId === job.id && q.status === "pending").map((q) => q!.rule);
+          if (rules.length && ch.status !== "archived") this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: `Needs your OK for ${rules.join(", ")}.${job.report ? `\n${clip(job.report, 2000)}` : ""}`, state: "card" });
+        }
+        const run = this.jobRuns.get(`${ch.id}:${job.id}`);
+        if (!run) continue;
+        const item = this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: this.lastStep(job), state: "saving" });
+        const asked = crypto.randomUUID();
+        this.outJobs.set(job, { item, asked });
+        run.send(asked, SAVE_PROMPT); // not taken: the job has just answered, and its report is on its way
+      }
+    }
+    if (this.saving().length) this.saveTimer = setTimeout(() => this.safely(() => this.cutSaving()), this.saveWithin);
+    this.saveOut();
+    this.emitSessions();
+  }
+
+  private lastStep(job: Job) {
+    return (job.lastText || this.jobLogs.get(job)?.at(-1) || (job.activity ? `Last seen: ${job.activity}` : "Had only just started.")).trim();
+  }
+
+  /** Everything that waits for a teammate goes to the list, instead of getting a turn that has no time for it. */
+  private parkWaiting() {
+    const waits = [...this.queue].flatMap(([agentId, ids]) => ids.map((id) => ({ id, agentId })));
+    for (const key of this.again) waits.push({ id: key.split(":")[0], agentId: key.split(":")[1] });
+    this.queue.clear();
+    this.again.clear();
+    for (const { id, agentId } of waits) {
+      const ch = channels.get(id);
+      if (!ch) continue;
+      if (this.busy.get(agentId)?.channelId !== id) this.setActivity(ch, agentId, null);
+      this.park(ch, agentId);
+    }
+  }
+
+  /** One chat that waits for one teammate, with the notes it has there. */
+  private park(ch: Channel, agentId: string, cause = this.causes.get(`${ch.id}:${agentId}`)) {
+    const key = `${ch.id}:${agentId}`;
+    const events = this.events.get(key) ?? [];
+    this.events.delete(key);
+    this.causes.delete(key);
+    const last = (cause && messages.get(ch.id)?.find((m) => m.id === cause)) || messages.get(ch.id)?.findLast((m) => m.author !== agentId && !["system", "status", "job"].includes(m.kind ?? m.author));
+    const where = events.at(-1) ?? (last ? `${nameOf(last.author)}: ${last.text}` : "New messages.");
+    const had = this.out.items.find((i) => i.kind === "waiting" && i.channelId === ch.id && i.agentId === agentId && !i.resumed);
+    if (had) Object.assign(had, { where: clip(where, 1000), events: [...(had.events ?? []), ...events], answers: cause ?? had.answers });
+    else this.addItem(ch, agentId, { kind: "waiting", what: "Messages it hadn't got to", where: clip(where, 1000), state: "paused", events, answers: cause });
+  }
+
+  /** A job that would run now waits for you instead. */
+  private parkJob(ch: Channel, job: Job, allow: string[]) {
+    const item = this.jobItem(ch, job) ?? this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what: `Job ${job.id}: ${job.title}`, where: job.report ?? this.lastStep(job), state: "paused" });
+    item.allow = [...new Set([...(item.allow ?? []), ...allow])];
+    this.settle(item, "paused");
+  }
+
+  /** Time's up, or the app is closing: what hasn't stopped is stopped now, and its last known step is its line. */
+  private cutSaving() {
+    clearTimeout(this.saveTimer);
+    for (const item of this.saving()) {
+      item.state = "cut";
+      const ch = channels.get(item.channelId);
+      if (!ch) continue;
+      if (item.kind === "reply") {
+        this.unread(ch, item.agentId, item.seen);
+        const b = this.busy.get(item.agentId);
+        if (b?.item === item) {
+          b.cut = true;
+          b.stop();
+        }
+        continue;
+      }
+      const job = ch.jobs.find((j) => j.id === item.jobId);
+      if (!job) continue;
+      const asked = this.outJobs.get(job);
+      if (asked) asked.cut = true;
+      this.jobRuns.get(`${ch.id}:${job.id}`)?.stop();
+    }
+    saveChannels();
+    this.saveOut();
+  }
+
+  /** The turn never happened: what it read is new again. */
+  private unread(ch: Channel, agentId: string, seen?: number) {
+    if (seen === undefined) delete ch.lastSeen[agentId];
+    else ch.lastSeen[agentId] = seen;
+  }
+
+  /** An update restarts the app while it's on: the list keeps what's still at work, and the next build only shows it. */
+  private closeHeadingOut() {
+    this.closing = true;
+    this.cutSaving();
+    for (const [agentId, b] of this.busy) {
+      const ch = channels.get(b.channelId);
+      if (!ch || b.item) continue;
+      this.addItem(ch, agentId, { kind: "reply", what: "A reply", where: "Answering your latest message.", state: "cut", seen: b.seen, answers: b.answers, events: b.events });
+      this.unread(ch, agentId, b.seen);
+      b.stop();
+    }
+    this.parkWaiting();
+    for (const key of [...this.events.keys()]) {
+      const ch = channels.get(key.split(":")[0]);
+      if (ch) this.park(ch, key.split(":")[1]);
+    }
+    saveChannels();
+    this.saveOut();
+  }
+
+  /** Back on: everything in the list goes on where it was, in its own chat. Returns what couldn't, and why. */
+  resumeStopped(): string[] {
+    if (!this.out.on) return [];
+    const back = new Map<string, string[]>(); // channel id → what goes on there, for its note
+    const skipped: string[] = [];
+    const wakes: { ch: Channel; item: StoppedItem }[] = [];
+    clearTimeout(this.saveTimer);
+    const items = this.out.items.filter((i) => !i.resumed);
+    // Jobs first, so a reply that goes on is told that its jobs do too.
+    items.sort((a, b) => Number(b.kind === "job") - Number(a.kind === "job"));
+    this.resuming = true;
+    try {
+      for (const item of items) {
+        const ch = channels.get(item.channelId);
+        const job = item.jobId ? ch?.jobs.find((j) => j.id === item.jobId) : undefined;
+        const why = !ch ? "the chat is gone" : ch.status === "archived" ? "the chat is archived" : !teammate(item.agentId) ? "the teammate is gone" : item.jobId && !job ? "the job is gone" : undefined;
+        if (why) {
+          if (isOpen(item)) skipped.push(`${item.chat}, ${nameOf(item.agentId)}: ${item.what} (${why})`);
+          continue;
+        }
+        // On disk before it starts: a crash from here on leaves it out, and the rest still in the list.
+        item.resumed = true;
+        writeHeadingOut(this.out);
+        const goes = !!job && (item.state === "saving" || item.state === "paused" || item.state === "cut");
+        if (goes || isOpen({ ...item, resumed: false })) this.startCount(ch!);
+        if (goes) {
+          this.safely(() => {
+            const prompt = item.allow?.length ? `${BACK_PROMPT} ${allowedPrompt(item.allow)}` : BACK_PROMPT;
+            if (this.jobRuns.has(`${ch!.id}:${job!.id}`)) this.goOn.add(job!); // still stopping
+            else if (!this.runningOnSession(ch!, job!)) {
+              try {
+                this.pickUpJob(ch!, job!, prompt);
+              } catch (e) {
+                // Couldn't start (its agent file is missing, say): it's no longer running, and the others go on.
+                Object.assign(job!, { status: "failed", activity: undefined, endedAt: Date.now() });
+                this.emitJob(ch!, job!);
+                this.post(ch!, { author: item.agentId, kind: "error", text: `Could not continue job ${job!.id}. ${e instanceof Error ? e.message : String(e)}` });
+              }
+            }
+          });
+          back.set(ch!.id, [...(back.get(ch!.id) ?? []), `${nameOf(item.agentId)}'s job ${job!.id}`]);
+        } else if (item.kind !== "job" || item.events?.length) wakes.push({ ch: ch!, item });
+      }
+      this.out = { on: false, items: [], sendTo: this.out.sendTo };
+      this.saveOut();
+    } finally {
+      this.resuming = false;
+    }
+    for (const { ch, item } of wakes) {
+      const key = `${ch.id}:${item.agentId}`;
+      const running = this.busy.get(item.agentId);
+      if (item.state === "done" && !item.events?.length) continue; // that reply went out
+      if (item.state === "saving" && running?.item === item && !item.refused) continue; // it's still at it, and ends as usual
+      const jobs = items.filter((i) => i.resumed && i.kind === "job" && i.channelId === ch.id && i.agentId === item.agentId && i.state !== "done" && i.state !== "card").map((i) => i.jobId);
+      const note = item.refused
+        ? `${USER_NAME} is back. A job you wanted to start here was refused while Harmonia was closing (${item.refused.join("; ")}): start it now if it's still wanted.`
+        : item.kind === "reply"
+          ? `${USER_NAME} is back. Harmonia was closing while you were answering here, so that reply never went out. Anything you did with tools did happen. Answer now.`
+          : `${USER_NAME} is back, and you have time to work again. What came in here before Harmonia closed is yours to pick up now.`;
+      this.events.set(key, [...(item.state === "saving" ? [] : (item.events ?? [])), ...(this.events.get(key) ?? [])]);
+      this.queueEvent(ch, item.agentId, note + (jobs.length ? ` Your job${jobs.length > 1 ? "s" : ""} ${jobs.join(", ")} here go${jobs.length > 1 ? "" : "es"} on: don't start ${jobs.length > 1 ? "them" : "it"} again.` : ""));
+      if (item.kind !== "job") back.set(ch.id, [...(back.get(ch.id) ?? []), item.kind === "reply" ? `${nameOf(item.agentId)}'s reply` : `messages for ${nameOf(item.agentId)}`]);
+    }
+    for (const [id, what] of back) this.post(channels.get(id)!, { author: "system", text: `Back on. Going on where it stopped: ${what.join(", ")}.`, meta: { via: "slack" } });
+    for (const { ch, item } of wakes) {
+      if (this.events.has(`${ch.id}:${item.agentId}`)) this.wake(ch, item.agentId, item.answers ? messages.get(ch.id)?.find((m) => m.id === item.answers) : undefined);
+    }
+    return skipped;
+  }
+  private resuming = false; // the list is being picked up: its jobs may run, though it's still on
+
+  /** Back on, but nothing goes on by itself: what stopped goes to one teammate, in your DM with it, and it's next time's default. */
+  sendStopped(dm: Channel) {
+    if (!this.out.on) return;
+    this.cutSaving(); // whoever is still saving stops now, so the list is complete
+    const items = this.out.items.filter(isOpen);
+    this.out = { on: false, items: [], sendTo: dm.dm };
+    this.saveOut();
+    for (const item of items) {
+      const ch = channels.get(item.channelId);
+      const job = item.jobId ? ch?.jobs.find((j) => j.id === item.jobId) : undefined;
+      if (!ch) continue;
+      // An answered card starts nothing any more, so the job no longer waits on one.
+      if (job?.status === "blocked" && !this.waitsOnCard(ch, job)) {
+        Object.assign(job, { status: "stopped", endedAt: Date.now() });
+        this.emitJob(ch, job);
+      }
+      // Its own teammate reads this when it's next woken there.
+      const key = `${ch.id}:${item.agentId}`;
+      if (item.events?.length) this.events.set(key, [...item.events, ...(this.events.get(key) ?? [])]);
+      if (job && item.state !== "done" && item.state !== "card")
+        this.queueEvent(ch, item.agentId, `Your job ${job.id} "${job.title}" stopped when Harmonia closed, and hasn't been resumed. Continue it (continue_job) only if ${USER_NAME} asks.`);
+    }
+    saveChannels();
+    if (!items.length) return;
+    this.startCount(dm);
+    this.post(dm, { author: "system", text: listMessage(items) });
+    this.wake(dm, dm.dm!);
   }
 
   // ---------- Chat turns (the six TeamAgents sessions) ----------
@@ -794,6 +1079,7 @@ export class Team {
     }
     if (p.status !== "pending") return "Already continued.";
     if (ch.status === "archived") return "This channel is archived.";
+    if (this.out.on) return OUT_REFUSED;
     p.status = "continued";
     saveMessages(ch.id);
     this.emit({ type: "update", channelId: ch.id, message: msg });
@@ -843,7 +1129,7 @@ export class Team {
     const lines = [...catchUpLines(fresh, ch.id), ...(events.length && lastDay !== dateText(Date.now()) ? [dayLine(Date.now())] : []), ...events];
     const voiced = fresh.findLast((m) => m.author === "user" && m.meta?.voice);
     const language = voiced ? keepLanguage(all, voiced) : "";
-    const prompt = `${intro}\n${lines.join("\n")}\n\n${language ? `${language}\n` : ""}Write your next message in ${placeOf(ch)}, or (no reply) if nothing here is waiting on you. Now: ${nowText(Date.now())}.`;
+    const prompt = `${intro}\n${lines.join("\n")}\n\n${language ? `${language}\n` : ""}${this.out.on ? `${OUT_NOTE}\n` : ""}Write your next message in ${placeOf(ch)}, or (no reply) if nothing here is waiting on you. Now: ${nowText(Date.now())}.`;
 
     const had = agentSessions[agentId];
     const resume = !!had;
@@ -857,6 +1143,11 @@ export class Team {
     tools.startJob = (input) => {
       const r = startJob(input);
       if (/^Started job/i.test(r)) busy.started.push(r.split("\n")[0]);
+      // Asked before you headed out, refused since: it's in the list, or the ask would be lost.
+      if (r === OUT_REFUSED && busy.item) {
+        (busy.item.refused ??= []).push(String(input.title));
+        writeHeadingOut(this.out);
+      }
       return r;
     };
     this.turns.set(token, { channelId: ch.id, agentId, tools });
@@ -946,11 +1237,11 @@ export class Team {
             inputTotal: session.inputTotal + (r.inputTotal ?? 0),
           });
         saveAgentSessions();
-        if (r.isError || busy.restart) {
+        if (r.isError || busy.restart || busy.cut) {
           // The turn never happened: what it should have read is still unread (Try again re-reads it).
-          if (seen === undefined || lost) delete ch.lastSeen[agentId];
-          else ch.lastSeen[agentId] = seen;
-          if (events.length) this.events.set(key, [...events, ...(this.events.get(key) ?? [])]);
+          this.unread(ch, agentId, lost ? undefined : seen);
+          // A turn cut off for "Heading out" has them in its item.
+          if (events.length && !busy.cut) this.events.set(key, [...events, ...(this.events.get(key) ?? [])]);
           // Only a job needs a word: it's running and the same ask would start it twice. The turn's other tool calls are in its session.
           if (busy.restart && busy.started.length)
             this.queueEvent(
@@ -960,6 +1251,7 @@ export class Team {
             );
           saveChannels();
         }
+        if (busy.item && !busy.cut) this.replyEnded(busy.item, stopped && !busy.restart, r.isError || !!busy.restart);
         if (lost) {
           // Its session file is gone (deleted, or another machine): start over in a new one.
           this.turnsLeft.set(ch.id, (this.turnsLeft.get(ch.id) ?? 0) + 1);
@@ -974,6 +1266,15 @@ export class Team {
         this.next(agentId);
       });
     return true;
+  }
+
+  /** A reply that was going when you headed out has ended. */
+  private replyEnded(item: StoppedItem, stopped: boolean, dropped: boolean) {
+    item.events = []; // read, or back with the notes for the next turn
+    if (stopped) return this.settle(item, "done", "You stopped it.");
+    if (dropped) return this.settle(item, "paused");
+    if (item.refused) return this.settle(item, "paused", `Wanted to start: ${item.refused.join("; ")}.`);
+    this.settle(item, "done", "The reply is in the chat.");
   }
 
   private afterReply(ch: Channel, agentId: string, r: RunResult, target?: string, answers?: string) {
@@ -1000,6 +1301,10 @@ export class Team {
         setTimeout(
           () =>
             this.safely(() => {
+              if (this.out.on) {
+                for (const id of to) this.park(ch, id, first?.id);
+                return this.saveOut();
+              }
               for (const id of to) this.wake(ch, id, first);
               if (follow && first) this.coordinate(ch, first);
             }),
@@ -1146,6 +1451,7 @@ export class Team {
     if (!job) return `Not delivered: there's no job ${jobId} in this channel.`;
     if (job.agentId !== agentId) return `Not delivered: job ${jobId} is ${nameOf(job.agentId)}'s, and you can only message your own.`;
     const key = `${ch.id}:${jobId}`;
+    if (this.out.on) return `Not delivered: ${USER_NAME} is heading out and Harmonia is about to close, so jobs are stopping.`;
     const run = this.jobRuns.get(key);
     if (!run) {
       if (job.status === "blocked" || this.waitsOnCard(ch, job))
@@ -1182,6 +1488,7 @@ export class Team {
     const i = all.findIndex((m) => m.id === messageId);
     const target = all[i];
     if (!target || !teammate(target.author)) return "Feedback goes on a teammate's message.";
+    if (this.out.on) return OUT_REFUSED; // before it's posted: feedback is a job
     const agentId = target.author;
     const job = target.meta?.jobId ? ch.jobs.find((j) => j.id === target.meta!.jobId) : undefined;
     this.post(ch, {
@@ -1228,6 +1535,7 @@ export class Team {
 
   /** `prompt` is what the job is told when it differs from the brief shown on its card (feedback jobs). */
   private startJob(ch: Channel, agentId: string, input: { title: string; brief: string; done_when?: string; approved_actions?: string[]; continue_job?: string; feedback?: boolean; model?: string }, prompt?: string): string {
+    if (this.out.on) return OUT_REFUSED;
     if (input.model && !JOB_MODELS.includes(input.model)) return `There's no model "${input.model}" for a job: use ${JOB_MODELS.map((m) => `"${m}"`).join(" or ")}.`;
     const prev = input.continue_job ? ch.jobs.find((j) => j.id === input.continue_job && j.agentId === agentId && j.kind === "job") : undefined;
     if (input.continue_job && !prev) return `There's no job ${input.continue_job} of yours to continue.`;
@@ -1281,9 +1589,11 @@ export class Team {
 
   /**
    * `fresh`: when resuming, what to start over with if the job's session never got saved. `carried`: the unread
-   * messages that are in the prompt; they count as read once the job has read that.
+   * messages that are in the prompt; they count as read once the job has read that. `allow`: what you just allowed.
    */
-  private runJob(ch: Channel, job: Job, prompt: string, resume: boolean, fresh?: string, carried: JobMessage[] = []) {
+  private runJob(ch: Channel, job: Job, prompt: string, resume: boolean, fresh?: string, carried: JobMessage[] = [], allow: string[] = []) {
+    // Every way to run a job ends here, so nothing starts while you're heading out.
+    if (this.out.on && !this.resuming) return this.parkJob(ch, job, allow);
     const key = `${ch.id}:${job.id}`;
     Object.assign(job, { status: "running", activity: "starting", endedAt: undefined });
     job.permissionMode = permissionModeOf(ch);
@@ -1318,13 +1628,18 @@ export class Team {
       },
       onTool: (name, input) => this.logStep(job, `ran ${name.replace(/^mcp__.*?__/, "")}: ${JSON.stringify(input)}`),
       onToolResult: (text, isError) => this.logStep(job, `${isError ? "error" : "result"}: ${text}`),
-      onMessageRead: (id) => markRead((job.messages ?? []).filter((m) => m.id === id)),
+      onMessageRead: (id) => {
+        const out = this.outJobs.get(job);
+        if (out?.asked === id) out.read = true;
+        markRead((job.messages ?? []).filter((m) => m.id === id));
+      },
       onPromptRead: () => markRead(carried),
       onAnswered: (leftRunning, closesAt) => {
         if (leftRunning) this.answered.set(job, { at: Date.now(), closesAt: closesAt ?? Date.now(), leftRunning });
         else this.answered.delete(job);
         job.activity = leftRunning ? `done; ${leftRunning.length ? `still running: ${leftRunning.join(", ")}` : "closing"}` : "back at work";
         this.emitJob(ch, job);
+        if (leftRunning && this.outJobs.get(job)?.read) run.stop(); // it has reported: no waiting for what it left running
       },
     });
     this.jobRuns.set(key, run);
@@ -1338,12 +1653,33 @@ export class Team {
         recordResult("job", r, { agentId: job.agentId, channelId: ch.id, jobId: job.id, ms: Date.now() - job.startedAt });
         clearInterval(ticker);
         if (this.closing) return; // cut off by an update: the next build resumes it
-        this.jobLogs.delete(job);
         this.jobRuns.delete(key);
         this.answered.delete(job);
         const stopped = this.stopping.delete(key);
+        const out = this.outJobs.get(job);
+        this.outJobs.delete(job);
+        const goOn = this.goOn.delete(job);
+        const saved = savedReport(r.text);
+        const neverSaved = fresh !== undefined && r.isError && /no conversation found/i.test(r.text);
+        // It stopped because you're heading out, and there's more to do. Not one that ended by itself or that you stopped.
+        if (out && !stopped && (out.cut || neverSaved || !!job.allowedMeanwhile?.length || (out.read && !saved.finished))) {
+          const allow = [...(out.item.allow ?? []), ...(job.allowedMeanwhile ?? [])];
+          delete job.allowedMeanwhile;
+          const step = this.lastStep(job);
+          Object.assign(job, { status: "stopped", activity: undefined, endedAt: Date.now(), cost: job.cost + (r.cost ?? 0) });
+          job.baseline ??= r.firstInput;
+          const reported = !out.cut && !neverSaved && !r.isError && !!saved.report;
+          job.report = reported ? saved.report : `**Not finished:** the job was stopped because Harmonia was about to close. Its last known step: ${step}`;
+          this.jobLogs.delete(job);
+          saveChannels();
+          this.emitJob(ch, job);
+          if (goOn) return this.pickUpJob(ch, job, allow.length ? `${BACK_PROMPT} ${allowedPrompt(allow)}` : BACK_PROMPT);
+          if (allow.length) out.item.allow = allow;
+          return this.settle(out.item, out.cut ? "cut" : "paused", reported ? saved.report : step);
+        }
+        this.jobLogs.delete(job);
         // Cut off before Claude Code saved its session: start it again from its brief.
-        if (!stopped && fresh !== undefined && r.isError && /no conversation found/i.test(r.text)) {
+        if (!stopped && neverSaved) {
           job.cost += r.cost ?? 0;
           return this.runJob(ch, job, fresh, false, undefined, carried);
         }
@@ -1355,7 +1691,7 @@ export class Team {
         const cut = r.cutOff;
         // It had answered, and only a background task's wake failed after that: it's still done, and the report says so.
         const wakeFailed = !!cut && !stopped && !cut.prompt && !cut.messages.length && !!r.text;
-        let text = r.text;
+        let text = out?.read ? saved.report : r.text;
         if (wakeFailed) {
           text = `**Note:** after the answer below, a background task woke the job, and that turn failed: ${[...cut.errors, ...(cut.exit === undefined ? [] : [cut.exit])].join("\n")}\n\n${r.text}`;
         } else if (cut) {
@@ -1409,7 +1745,13 @@ export class Team {
           const how = job.status === "done" ? "finished" : job.status === "failed" ? "failed" : "was stopped";
           const again = more.length && !stopped ? ` ${USER_NAME} allowed ${more.join(", ")} meanwhile, so it's running again, and another report follows.` : "";
           this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${how}.${again} Its report:\n${reportInChat(text, job.id)}`);
-          this.wake(ch, job.agentId);
+          if (!this.out.on) this.wake(ch, job.agentId);
+        }
+        if (this.out.on && out) {
+          const own = `${ch.id}:${job.agentId}`;
+          out.item.events = this.events.get(own); // its report to the chat side waits in the list
+          this.events.delete(own);
+          this.settle(out.item, job.status === "blocked" ? "card" : "done", stopped ? "You stopped it." : text);
         }
         if (more.length && stopped)
           this.queueEvent(ch, job.agentId, `${USER_NAME} allowed ${more.join(", ")} before job ${job.id} "${job.title}" was stopped, so it hasn't used that. The approval holds if you continue the job.`);
@@ -1429,6 +1771,8 @@ export class Team {
     log.push(flat.length > 600 ? flat.slice(0, 599) + "…" : flat);
     if (log.length > 60) log.splice(0, log.length - 60);
     this.jobLogs.set(job, log);
+    const out = this.outJobs.get(job);
+    if (out && !out.cut) this.settle(out.item, "saving", this.lastStep(job)); // kept as it goes, should the Mac die before the report
   }
 
   /**

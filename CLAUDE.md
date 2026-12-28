@@ -6,7 +6,8 @@ Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Ell
 
 ## Modules
 - `server.ts` HTTP + WebSocket API and static files; `main.ts` entry of the compiled binary (`--job-tools` runs `job-tools.ts`).
-- `team.ts` the core. Sections, by banner: From the user (routing, `coordinate`) · Restarting for an update · Chat turns (`wake`, `next`, `start`, `afterReply`) · Jobs (`startJob`, `runJob`, `postJobStatus`). `chatPrompt` and `jobPrompt` build the prompts from the `*-rules.md` files.
+- `team.ts` the core. Sections, by banner: From the user (routing, `coordinate`) · Restarting for an update · Heading out · Chat turns (`wake`, `next`, `start`, `afterReply`) · Jobs (`startJob`, `runJob`, `postJobStatus`). `chatPrompt` and `jobPrompt` build the prompts from the `*-rules.md` files.
+- `heading-out.ts` the "Heading out" list (`heading-out.json`) and its prompts; the logic is in `team.ts` under that banner.
 - `mozart.ts` per-channel coordinator (Haiku, no tools) and the fallback rules when it fails. `roster.ts` loads `team.json`, @mention parsing.
 - `runner.ts` runs `claude -p`, tool lists, usage, and the stub (`stubRun`). `job-tools.ts` the stdio MCP server for chat sessions. `tool-catalog.ts` tools a teammate can request.
 - `store.ts` channels, messages, jobs and sessions as JSON in the data folder. `attachments.ts` files on messages. `projects.ts` Claude projects for a channel's folder.
@@ -54,7 +55,7 @@ the current checkout as they are. Trying a change doesn't include merging it, pu
 Every push to `main` is tagged as the next patch version (`tag.yml`) and released (`release.yml`), and installed apps update to it by themselves within 30 minutes. `[skip ci]` in the commit message prevents the tag and release. Never push to `main` to "try" something; use a branch. `windows.yml` builds and smoke-tests the Windows server on every PR.
 
 ## Data, and what not to touch
-`paths.ts`: the data folder is `~/Library/Application Support/Harmonia` (Mac), `%APPDATA%\Harmonia` (Windows), `$XDG_DATA_HOME` or `~/.local/share/Harmonia` (Linux), `./data` when run from the repo, `HARMONIA_DATA` overrides. It holds `channels.json`, `team.json`, `slack.json`, `senders.json`, `attachments/`, `mozart/` and `settings.json`. Keys in `settings.json`: `teamAgentsDir`, `defaultCwd`, `clickupWorkspace`, `clickupTaskPrefix`, `updateFrom`, `updateRepo`, `updateBranch`, `autoUpdate`, `voiceLanguages`, `protectedAllow`, `protectedGuard`.
+`paths.ts`: the data folder is `~/Library/Application Support/Harmonia` (Mac), `%APPDATA%\Harmonia` (Windows), `$XDG_DATA_HOME` or `~/.local/share/Harmonia` (Linux), `./data` when run from the repo, `HARMONIA_DATA` overrides. It holds `channels.json`, `team.json`, `slack.json`, `heading-out.json`, `senders.json`, `attachments/`, `mozart/` and `settings.json`. Keys in `settings.json`: `teamAgentsDir`, `defaultCwd`, `clickupWorkspace`, `clickupTaskPrefix`, `updateFrom`, `updateRepo`, `updateBranch`, `autoUpdate`, `voiceLanguages`, `protectedAllow`, `protectedGuard`.
 
 In tests and experiments never write to the real `~/.claude` or the real data folder (set `HARMONIA_DATA` to a temp folder, and `HOME` too if `agents.ts` is involved), and never start a real `claude` run: use `HARMONIA_STUB=1`.
 

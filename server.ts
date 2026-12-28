@@ -10,6 +10,7 @@ import planUsageJs from "./public/plan-usage.js" with { type: "file" };
 import notificationsJs from "./public/notifications.js" with { type: "file" };
 import pictureViewerJs from "./public/picture-viewer.js" with { type: "file" };
 import feedbackJs from "./public/feedback.js" with { type: "file" };
+import headingOutJs from "./public/heading-out.js" with { type: "file" };
 import markdownJs from "./public/markdown.js" with { type: "file" };
 import transcriptJs from "./public/transcript.js" with { type: "file" };
 import transcriptHtml from "./public/transcript.html" with { type: "file" };
@@ -51,6 +52,7 @@ const PUBLIC: Record<string, string> = {
   "notifications.js": notificationsJs,
   "picture-viewer.js": pictureViewerJs,
   "feedback.js": feedbackJs,
+  "heading-out.js": headingOutJs,
   "markdown.js": markdownJs,
   "transcript.js": transcriptJs,
   "transcript.html": transcriptHtml as unknown as string,
@@ -136,6 +138,17 @@ function newChannel(name: string, cwd: string): Channel {
   return ch;
 }
 
+/** Your DM with a teammate: made the first time it's needed. */
+function openDm(agentId: string): Channel {
+  let ch = dmOf(agentId);
+  if (!ch) {
+    ch = createChannel(`dm ${agentId}`, DEFAULT_CWD, agentId);
+    broadcast({ type: "channel", channel: ch });
+    slack.channelAdded(ch); // linked to your Slack DM with the teammate's own app, when it takes DMs
+  }
+  return ch;
+}
+
 // What a sender (senders.ts) does through /mcp goes the way the page's own requests go.
 const mcpDeps = {
   post: (ch: Channel, text: string, sender: { id: string; name: string }) => void team.userMessage(ch, text, undefined, { sender }),
@@ -208,6 +221,7 @@ const state = () => ({
   update: updateStatus(),
   usage,
   sessions: team.sessions(),
+  headingOut: team.headingOut(),
   slack: slack.status(),
   slackLinks: slack.linkViews(),
   senders: listSenders(),
@@ -506,13 +520,22 @@ Bun.serve({
       const dm = p.match(/^\/api\/dms\/([a-z0-9_-]+)$/);
       if (dm && post) {
         if (!teammate(dm[1])) return json({ error: "No such teammate." }, 404);
-        let ch = dmOf(dm[1]);
-        if (!ch) {
-          ch = createChannel(`dm ${dm[1]}`, DEFAULT_CWD, dm[1]);
-          broadcast({ type: "channel", channel: ch });
-          slack.channelAdded(ch); // linked to your Slack DM with the teammate's own app, when it takes DMs
-        }
-        return json(ch);
+        return json(openDm(dm[1]));
+      }
+
+      // "Heading out" (heading-out.ts), and the two ways back. Pressed again, or in a second window, each does nothing.
+      if (p === "/api/heading-out" && post) {
+        team.headOut();
+        return json(team.headingOut());
+      }
+      if (p === "/api/heading-out/resume" && post) return json({ skipped: team.resumeStopped() });
+      if (p === "/api/heading-out/send" && post) {
+        const id = String(body.agentId ?? "");
+        if (!teammate(id)) return json({ error: "No such teammate." }, 404);
+        if (!team.headingOut().on) return json({ error: "Already back on." }, 409);
+        const ch = openDm(id);
+        team.sendStopped(ch);
+        return json({ channelId: ch.id });
       }
 
       // ----- Teammate settings -----
@@ -702,8 +725,8 @@ Bun.serve({
         return err ? json({ error: err }, 409) : json({ ok: true });
       }
       if (m[2] === "retry" && post) {
-        team.retry(ch, String(body.messageId));
-        return json({ ok: true });
+        const err = team.retry(ch, String(body.messageId));
+        return err ? json({ error: err }, 409) : json({ ok: true });
       }
       if (m[2] === "stop-job" && post) return json({ message: team.stopJob(ch, String(body.jobId)) });
       if (m[2] === "open-session" && post) {

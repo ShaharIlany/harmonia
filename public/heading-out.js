@@ -1,0 +1,142 @@
+// "Heading out" (heading-out.ts): the button by the theme, the bar over every chat, and the list with the two ways back.
+(() => {
+  const { S, $, api, esc, byId, toast, openChannel, chLabel, currentChannel } = window.TeamApp;
+  const dialog = $("out-dialog");
+  const STATE = { saving: "Saving…", paused: "Stopped", cut: "Cut off", done: "Finished by itself", card: "Waiting for your OK" };
+  let picked = ""; // the select's agent, once you've touched it: an update mustn't put it back
+  let leftOut = null; // what "Resume everything" couldn't resume, until the list closes
+
+  const out = () => S.headingOut || { on: false, items: [] };
+  const saving = () => out().items.filter((i) => i.state === "saving").length;
+
+  function barText() {
+    const all = out().items.length;
+    const n = saving();
+    return n ? `Heading out: ${all - n} of ${all} stopped, ${n} still saving` : "All saved, safe to close";
+  }
+
+  function render() {
+    const { on, items } = out();
+    $("app").classList.toggle("heading-out", on);
+    const btn = $("out-btn");
+    btn.setAttribute("aria-pressed", String(on));
+    btn.title = on ? "Heading out is on: show the list" : "Heading out: save what the teammates are doing and pause it all";
+    $("out-bar").hidden = !on;
+    $("out-bar").classList.toggle("ok", on && !saving());
+    // Only when it changed: a screen reader reads it out each time.
+    if (on && $("out-text").textContent !== barText()) $("out-text").textContent = barText();
+    const c = currentChannel();
+    if (c) $("input").placeholder = placeholder(c);
+    if (dialog.open && !leftOut) on ? renderList(items) : dialog.close();
+  }
+
+  const placeholder = (c) => (out().on ? "Heading out, agents will only answer briefly" : `Message ${chLabel(c)}`);
+
+  function row(i) {
+    const c = S.channels.find((x) => x.id === i.channelId);
+    const t = byId(i.agentId);
+    const state = i.resumed ? "Resumed" : STATE[i.state];
+    const where = i.where.length > 220 ? `<details data-id="${i.id}"><summary dir="auto">${esc(i.where.slice(0, 200))}…</summary><div dir="auto">${esc(i.where)}</div></details>` : `<div dir="auto">${esc(i.where)}</div>`;
+    return `<li>
+      <div class="out-top">
+        ${c ? `<button type="button" class="out-chat" data-out-open="${c.id}">${esc(chLabel(c))}</button>` : `<span class="out-chat">${esc(i.chat)}</span>`}
+        <span class="out-who">${esc(t ? t.name : i.agentId)}</span>
+        <span class="badge${i.state === "saving" || i.state === "card" ? " warn" : ""}">${state}</span>
+      </div>
+      <div class="out-what" dir="auto">${esc(i.what)}</div>
+      <div class="out-where">${where}</div>
+    </li>`;
+  }
+
+  function renderList(items) {
+    const n = saving();
+    const nothing = !items.some((i) => i.state !== "done");
+    const opened = new Set([...$("out-list").querySelectorAll("details[open]")].map((d) => d.dataset.id));
+    const focus = document.activeElement?.closest?.("#out-list li");
+    const at = focus ? [...$("out-list").children].indexOf(focus) : -1;
+    $("out-title").textContent = barText();
+    $("out-hint").textContent = items.length
+      ? "The list waits here, also after a restart, until you're back."
+      : "Nothing was running. It stays on until you're back.";
+    $("out-list").innerHTML = items.map(row).join("");
+    for (const d of $("out-list").querySelectorAll("details")) d.open = opened.has(d.dataset.id);
+    if (at >= 0) $("out-list").children[at]?.querySelector("button, summary")?.focus();
+    $("out-saving").hidden = !n;
+    $("out-saving").textContent = `${n} still saving. Resuming lets ${n > 1 ? "them" : "it"} go on; sending the list stops ${n > 1 ? "them" : "it"} right away.`;
+    $("out-resume").textContent = nothing ? "Back on" : "Resume everything";
+    $("out-send-row").hidden = !items.some((i) => i.state !== "done" || i.kind === "job");
+    const to = S.roster.some((t) => t.id === picked) ? picked : out().sendTo;
+    $("out-agent").innerHTML = S.roster.map((t) => `<option value="${t.id}"${t.id === to ? " selected" : ""}>${esc(t.name)}</option>`).join("");
+  }
+
+  function openList() {
+    leftOut = null;
+    picked = "";
+    $("out-error").textContent = "";
+    $("out-foot").hidden = false;
+    renderList(out().items);
+    if (!dialog.open) dialog.showModal();
+  }
+
+  $("out-btn").addEventListener("click", async () => {
+    if (out().on) return openList();
+    try {
+      S.headingOut = await api("/api/heading-out", {});
+      render();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  $("out-open").addEventListener("click", openList);
+  $("out-agent").addEventListener("change", (e) => (picked = e.target.value));
+  $("out-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-out-open]");
+    if (!b) return;
+    dialog.close();
+    openChannel(b.dataset.outOpen);
+  });
+  dialog.addEventListener("close", () => (leftOut = null));
+
+  /** Runs one of the two ways back, with both buttons off meanwhile. */
+  async function back(run) {
+    const btns = [$("out-resume"), $("out-send")];
+    btns.forEach((b) => (b.disabled = true));
+    $("out-error").textContent = "";
+    try {
+      await run();
+    } catch (err) {
+      $("out-error").textContent = err.message;
+    } finally {
+      btns.forEach((b) => (b.disabled = false));
+    }
+  }
+  $("out-resume").addEventListener("click", () =>
+    back(async () => {
+      leftOut = []; // the update that turns it off comes before the answer: keep the list open until then
+      const { skipped } = await api("/api/heading-out/resume", {}).catch((err) => {
+        leftOut = null;
+        throw err;
+      });
+      if (!skipped.length) {
+        dialog.close();
+        return toast("Back on.");
+      }
+      leftOut = skipped;
+      $("out-title").textContent = "Back on, except for these";
+      $("out-hint").textContent = "These couldn't be resumed:";
+      $("out-list").innerHTML = skipped.map((s) => `<li dir="auto">${esc(s)}</li>`).join("");
+      $("out-saving").hidden = $("out-foot").hidden = true;
+    }),
+  );
+  $("out-send").addEventListener("click", () =>
+    back(async () => {
+      const id = $("out-agent").value;
+      const { channelId } = await api("/api/heading-out/send", { agentId: id });
+      if (dialog.open) dialog.close();
+      toast(`Back on. ${byId(id)?.name || id} has the list.`);
+      if (S.channels.some((c) => c.id === channelId)) openChannel(channelId);
+    }),
+  );
+
+  window.HeadingOut = { render, placeholder };
+})();
