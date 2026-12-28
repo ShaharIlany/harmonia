@@ -882,7 +882,7 @@ test("the list says what a job still needs your OK for, as you answer its cards"
   expect(where()).not.toContain("Needs your OK");
 });
 
-test("a job that has answered but waits for its tests is stopped, not done, and goes on when you're back", async () => {
+test("a job that has answered but waits for its tests may not be finished, and goes on when you're back if you say so", async () => {
   const t = team();
   t.closeWithin = 200;
   const ch = createChannel("out-waits", tmp);
@@ -892,9 +892,10 @@ test("a job that has answered but waits for its tests is stopped, not done, and 
   t.headOut();
   expect(t.headingOut().items).toMatchObject([{ jobId: "j1", state: "saving" }]);
   await until(() => saved(t) && idle(t));
-  expect(file().items).toMatchObject([{ state: "paused", where: "(stub) The tests are running. I'll report when they're done." }]);
-  expect(job.status).toBe("stopped");
+  expect(file().items).toMatchObject([{ state: "done", left: ["bun test"], where: "(stub) The tests are running. I'll report when they're done." }]);
+  expect(job.status).toBe("done");
   const session = job.sessionId;
+  expect(t.carryOn(file().items[0].id, true)).toBe(true);
   t.resumeStopped();
   expect(job.status as string).toBe("running");
   expect(job.sessionId).toBe(session);
@@ -904,7 +905,7 @@ test("a job that has answered but waits for its tests is stopped, not done, and 
   await until(() => idle(t));
 }, 40_000);
 
-test("the same job, with the time up or the app closed before it has stopped, goes on too", async () => {
+test("the same job, with the time up or the app closed before it has stopped, goes on too if you say so", async () => {
   for (const how of ["time", "closed"]) {
     const t = team();
     t.closeWithin = 60_000;
@@ -916,15 +917,12 @@ test("the same job, with the time up or the app closed before it has stopped, go
     if (how === "time") {
       t.cutSaving();
       await until(() => idle(t));
-      expect(job.status).toBe("stopped");
-      expect(file().items).toMatchObject([{ state: "paused" }]);
-    } else {
-      await t.quit();
-      expect(file().items).toMatchObject([{ state: "cut" }]);
-      job.status = "stopped"; // as store.ts reads it at the next start
-    }
+    } else await t.quit();
+    expect(job.status).toBe("done");
+    expect(file().items).toMatchObject([{ state: "done", left: ["bun test"] }]);
     const next = team();
     next.resumeAfterRestart();
+    expect(next.carryOn(file().items[0].id, true)).toBe(true);
     next.resumeStopped();
     expect(next.jobRuns.has(`${ch.id}:${job.id}`)).toBe(true);
     for (const run of next.jobRuns.values()) run.stop();

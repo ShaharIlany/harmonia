@@ -235,11 +235,9 @@ Jobs and memories stay.
   left; it approves nothing, so nobody commits or sends because of it. A reply
   that's being written gets to finish, and messages and reports a teammate
   hadn't got to wait, also one Mozart was still choosing someone for. A job
-  that had already answered, but still had something running, is closed. If that
-  was a command with a `timeout` of its own (tests, a build), the job would have
-  gone on when it ended, so it counts as stopped and goes on later. With anything
-  else (a dev server, a command without a `timeout`, a subagent) nobody can tell, so
-  the list says "May not be finished" and what was running: tick **Continue it when
+  that had already answered, but still had something running (tests, a dev server,
+  a subagent), is closed. Nobody can tell whether it was waiting for that, so the
+  list says "May not be finished" and what was running: tick **Continue it when
   you're back**, or it stays as it is. Its teammate gets the report either way. A bar over every chat counts them ("Heading out: 3 of 5
   stopped, 2 still saving") and turns green when it's safe to close. After 5
   minutes whoever is left is stopped, with the last known step in the list.

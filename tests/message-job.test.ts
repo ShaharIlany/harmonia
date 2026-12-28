@@ -821,3 +821,45 @@ fakeTest("a new job that starts over before it read anything gets all it was fir
   expect(r.report).toStartWith(`read: ${RESENT}\n\nYour message got feedback:`);
   for (const once of [RESENT, "Change your rules file.", "use port 5000"]) expect(r.report.split(once)).toHaveLength(2);
 }, 20_000);
+
+fakeTest("a finished job whose dev server has a timeout doesn't run again when you're back, unless you ticked it", async () => {
+  const r = await withFake(`
+    // It answers with a server still running, which has a timeout of its own. Resumed, it says so and ends.
+    await Bun.write(dir + "/claude", \`#!\${process.execPath}
+      const out = (o) => console.log(JSON.stringify(o));
+      const again = process.argv.includes("--resume");
+      setInterval(() => {}, 1000); // the server keeps it up
+      for await (const l of console) {
+        if (!l) continue; // its input was closed
+        out({ ...JSON.parse(l), isReplay: true });
+        if (!again) {
+          out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "bun dev", run_in_background: true, timeout: 1800000 } }] } });
+          out({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "t1" });
+          out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", description: "the dev server" }] });
+        }
+        out({ type: "result", result: again ? "went on" : "all done", usage: {}, total_cost_usd: 0 });
+        if (again) process.exit(0);
+      }
+    \`);
+    const seen = [];
+    const team = Object.assign(newTeam(), { closeWithin: 100 });
+    for (const tick of [false, true]) {
+      team.startJob(ch, "elliot", { title: "Work", brief: "the brief" });
+      const job = ch.jobs.at(-1);
+      await until(() => team.answered.has(job));
+      team.headOut();
+      await until(() => !team.saving().length && !team.jobRuns.size);
+      const [item] = team.headingOut().items;
+      if (tick) team.carryOn(item.id, true);
+      team.resumeStopped();
+      const runs = team.jobRuns.size;
+      await until(() => !team.jobRuns.size);
+      seen.push({ state: item.state, unsure: item.unsure, ticked: !!item.carryOn, where: item.where, runs, status: job.status, report: job.report });
+    }
+    return seen;
+  `);
+  const listed = { state: "done", unsure: true, ticked: false, where: "Still running when it was stopped: the dev server.\nall done", status: "done" };
+  expect(r[0]).toMatchObject({ ...listed, runs: 0 });
+  expect(r[0].report).toStartWith("all done");
+  expect(r[1]).toMatchObject({ ...listed, runs: 1, report: "went on" });
+}, 20_000);

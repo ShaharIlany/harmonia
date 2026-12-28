@@ -851,10 +851,10 @@ export class Team {
     this.emitSessions();
   }
 
-  /** The job has answered and has nothing left to do: only something it left running keeps it open, and that won't wake it. */
+  /** The job has answered: only something it left running keeps it open. Asked to stop before that, its own word says whether it's done. */
   private isOver(job: Job) {
     const answer = this.answered.get(job);
-    return !!answer && (this.outJobs.get(job)?.read ? savedReport(job.lastText ?? "").finished : !answer.goesOn);
+    return !!answer && (!this.outJobs.get(job)?.read || savedReport(job.lastText ?? "").finished);
   }
 
   /** What it had left running, when only that says whether it's finished. */
@@ -1893,8 +1893,8 @@ export class Team {
       },
       onStuck: (pids) => this.sayStuck(ch, `${nameOf(job.agentId)}'s job ${job.id}`, "stop the job", pids),
       stuckAfter: this.stuckAfter,
-      onAnswered: (leftRunning, closesAt, goesOn) => {
-        if (leftRunning) this.answered.set(job, { at: Date.now(), closesAt: closesAt ?? Date.now(), leftRunning, goesOn });
+      onAnswered: (leftRunning, closesAt) => {
+        if (leftRunning) this.answered.set(job, { at: Date.now(), closesAt: closesAt ?? Date.now(), leftRunning });
         else this.answered.delete(job);
         job.activity = leftRunning ? `done; ${leftRunning.length ? `still running: ${leftRunning.join(", ")}` : "closing"}` : "back at work";
         this.emitJob(ch, job);
@@ -1918,7 +1918,6 @@ export class Team {
         clearInterval(ticker);
         if (this.closing) return; // cut off by an update: the next build resumes it
         this.jobRuns.delete(key);
-        const waited = !!this.answered.get(job)?.goesOn;
         this.answered.delete(job);
         const stopped = this.stopping.delete(key);
         const out = this.outJobs.get(job);
@@ -1939,7 +1938,7 @@ export class Team {
         const wakeFailed = !!cut && !stopped && !cut.prompt && !cut.messages.length && !!r.text;
         const failed = r.isError || (!!cut && !wakeFailed);
         // It stopped because you're heading out, and there's more to do. Not one that ended or failed by itself, or that you stopped.
-        if (out && !stopped && (cutShort || neverSaved || more.length || (!failed && (out.read ? !saved.finished : waited)))) {
+        if (out && !stopped && (cutShort || neverSaved || more.length || (!failed && out.read && !saved.finished))) {
           const allow = [...(out.item.allow ?? []), ...more];
           delete job.allowedMeanwhile;
           const step = this.lastStep(job);
@@ -2060,7 +2059,7 @@ export class Team {
   private jobLogs = new Map<Job, string[]>();
   private summarizing = new Set<Job>();
   /** Running jobs that have answered and stay open only for background tasks they left running. */
-  private answered = new Map<Job, { at: number; closesAt: number; leftRunning: string[]; goesOn?: boolean; noted?: boolean }>();
+  private answered = new Map<Job, { at: number; closesAt: number; leftRunning: string[]; noted?: boolean }>();
 
   private logStep(job: Job, step: string) {
     const log = this.jobLogs.get(job) ?? [];
