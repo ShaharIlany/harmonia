@@ -101,6 +101,11 @@
       </div>
     </aside>
 
+    <!-- Heading out, over whichever view is open -->
+    <div class="out-bar" id="out-bar" role="status" hidden>
+      <button type="button" id="out-open" title="Show what stopped" aria-haspopup="dialog"><svg class="i sm" aria-hidden="true"><use href="#i-out"/></svg><span id="out-text"></span><svg class="i xs" aria-hidden="true"><use href="#i-right"/></svg></button>
+    </div>
+
     <!-- Channel view -->
     <main class="main" id="channel-view">
       <div class="ch-body">
@@ -127,9 +132,6 @@
             </button>
             <button type="button" class="btn ghost icon sm" id="ch-menu" title="Channel menu" aria-label="Channel menu" aria-haspopup="menu"><svg class="i"><use href="#i-dots"/></svg></button>
           </header>
-          <div class="out-bar" id="out-bar" role="status" hidden>
-            <button type="button" id="out-open" title="Show what stopped" aria-haspopup="dialog"><svg class="i sm" aria-hidden="true"><use href="#i-out"/></svg><span id="out-text"></span><svg class="i xs" aria-hidden="true"><use href="#i-right"/></svg></button>
-          </div>
           <!-- Not a live region: a channel switch redraws the whole list. New messages are announced through #announce. -->
           <div class="messages" id="messages" role="region" aria-label="Messages"></div>
           <div class="sr-only" id="announce" aria-live="polite"></div>

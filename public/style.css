@@ -166,9 +166,10 @@ button.avatar { cursor: pointer; }
 .msg, .mention, .job, .sess, .ask, .row.person, .reply-quote, .tag { --t: var(--c, var(--muted-foreground)); }
 
 /* ===================== Layout ===================== */
-.app { display: grid; grid-template-columns: 272px 1fr; height: 100vh; height: 100dvh; }
-.sidebar { background: var(--sidebar); border-inline-end: 1px solid var(--sidebar-border); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The rows: the "Heading out" bar, when it is on, and the open view under it. */
+.app { display: grid; grid-template: auto minmax(0, 1fr) / 272px minmax(0, 1fr); height: 100vh; height: 100dvh; }
+.sidebar { grid-row: 1 / -1; background: var(--sidebar); border-inline-end: 1px solid var(--sidebar-border); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.main { grid-row: 2; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ch-body { flex: 1; display: flex; min-height: 0; }
 .conversation { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
 .panel { width: 300px; flex: none; border-inline-start: 1px solid var(--border); background: var(--sidebar); display: flex; flex-direction: column; min-height: 0; }
@@ -547,10 +548,10 @@ details.report .md { margin-top: 8px; padding: 10px 12px; border-radius: 8px; ba
 .mention-pop button.sel, .mention-pop button:hover { background: var(--accent); }
 .mp-av { --t: var(--c); width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: color-mix(in oklch, var(--t) 18%, var(--background)); }
 .mp-role { margin-inline-start: auto; font-size: 12px; color: var(--muted-foreground); }
-/* Heading out: the button, the bar over the chat, the list and the composer's edge */
+/* Heading out: the button, the bar over every view, the list and the composer's edge */
 #out-btn[aria-pressed="true"], #out-btn[aria-pressed="true"]:hover { background: var(--warning); color: #1b1300; }
 /* oklab: in oklch the grey background's hue turns the green pink */
-.out-bar { --c: var(--warning); flex: none; border-bottom: 1px solid color-mix(in oklab, var(--c) 45%, transparent); background: color-mix(in oklab, var(--c) 18%, var(--background)); }
+.out-bar { --c: var(--warning); border-bottom: 1px solid color-mix(in oklab, var(--c) 45%, transparent); background: color-mix(in oklab, var(--c) 18%, var(--background)); }
 .out-bar.ok { --c: var(--success); }
 .out-bar.bad { --c: var(--destructive); }
 .out-bar button { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 16px; border: 0; background: none; font-size: 13px; font-weight: 500; cursor: pointer; }
@@ -882,12 +883,12 @@ a.btn { text-decoration: none; }
 
 /* ===================== Narrow windows ===================== */
 @media (max-width: 1100px) {
-  .panel { position: fixed; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 9; box-shadow: var(--shadow-md); }
+  .panel { position: absolute; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 9; box-shadow: var(--shadow-md); }
   .panel.asks { width: min(400px, 92vw); }
   .panel.transcript { width: min(480px, 96vw); }
 }
 @media (max-width: 760px) {
-  .app { grid-template-columns: 1fr; }
+  .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: fixed; inset: 0 auto 0 0; width: 88vw; max-width: 320px; z-index: 10; transform: translateX(-100%); transition: transform .2s ease; }
   .app.nav-open .sidebar { transform: none; box-shadow: var(--shadow-md); }
   .menu-btn { display: inline-flex !important; }

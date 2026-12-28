@@ -130,3 +130,48 @@ test.skipIf(!has)("Esc closes the chat: its new messages are unread, the draft s
   expect(await page.ev(`document.getElementById('input').value`)).toBe("half a thought");
   page.close();
 }, 90_000);
+
+test.skipIf(!has)("the Heading out bar shows on every page while it's on, and the chat stays at its end when it comes and goes", async () => {
+  const page = await open(`${base}/`);
+  const until = async (expression: string) => {
+    for (let i = 0; i < 160 && !(await page.ev(expression)); i++) await sleep(250);
+    expect(await page.ev(expression), expression).toBeTruthy();
+  };
+  await until(`window.TeamApp?.S.current`);
+  const ch = (await page.ev(`TeamApp.S.current`)) as string;
+  const chat = `TeamApp.openChannel(${JSON.stringify(ch)})`;
+  for (let i = 0, ok = 0; i < 60 && ok < 8; i++) {
+    if ((await page.ev(`TeamApp.S.view`)) === "channel") ok++;
+    else (ok = 0, await page.ev(chat));
+    await sleep(250);
+  }
+  const m = `document.getElementById('messages')`;
+  for (let i = 0; i < 4; i++) await post(ch, `Elliot, filler ${i} ${"words ".repeat(150)}`);
+  await until(`${m}.scrollHeight > ${m}.clientHeight + 300 && !document.getElementById('typing').children.length`);
+  await page.ev(`${m}.scrollTop = ${m}.scrollHeight`);
+  const fromEnd = `${m}.scrollHeight - ${m}.scrollTop - ${m}.clientHeight`;
+  const bar = `document.getElementById('out-bar').getClientRects().length > 0`;
+  expect(await page.ev(bar)).toBe(false);
+
+  await page.ev(`document.getElementById('out-btn').click()`);
+  await until(bar);
+  expect(await page.ev(fromEnd)).toBeLessThan(2);
+  const pages: [string, string][] = [
+    ["standby", `(document.activeElement.blur(), document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))`],
+    ["setup", `document.getElementById('setup-link').click()`],
+    ["usage", `document.getElementById('usage').click()`],
+    ["slack", `document.getElementById('slack-status').click()`],
+  ];
+  for (const [view, go] of pages) {
+    await page.ev(chat);
+    await page.ev(go);
+    await until(`TeamApp.S.view === '${view}'`);
+    expect(await page.ev(bar), view).toBe(true);
+  }
+  await page.ev(chat);
+  await page.ev(`${m}.scrollTop = ${m}.scrollHeight`);
+  await page.ev(`TeamApp.api('/api/heading-out/resume', {})`);
+  await until(`!(${bar})`);
+  expect(await page.ev(fromEnd)).toBeLessThan(2);
+  page.close();
+}, 90_000);

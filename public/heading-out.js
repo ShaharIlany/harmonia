@@ -1,4 +1,4 @@
-// "Heading out" (heading-out.ts): the button by the theme, the bar over every chat, and the list with the two ways back.
+// "Heading out" (heading-out.ts): the button by the theme, the bar over every view, and the list with the two ways back.
 (() => {
   const { S, $, api, esc, byId, toast, openChannel, chLabel, currentChannel } = window.TeamApp;
   const dialog = $("out-dialog");
@@ -21,6 +21,9 @@
 
   function render() {
     const { on, items } = out();
+    // The bar takes its height from the thread: keep the end in view if you were there.
+    const thread = $("messages");
+    const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 2;
     $("app").classList.toggle("heading-out", on);
     const btn = $("out-btn");
     btn.setAttribute("aria-pressed", String(on));
@@ -30,6 +33,7 @@
     $("out-bar").classList.toggle("bad", on && !!trouble());
     // Only when it changed: a screen reader reads it out each time.
     if (on && $("out-text").textContent !== barText()) $("out-text").textContent = barText();
+    if (atEnd) thread.scrollTop = thread.scrollHeight;
     const c = currentChannel();
     if (c) $("input").placeholder = placeholder(c);
     if (dialog.open && !leftOut) on ? renderList(items) : dialog.close();

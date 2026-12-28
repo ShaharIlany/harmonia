@@ -238,9 +238,11 @@ Jobs and memories stay.
   that had already answered, but still had something running (tests, a dev server,
   a subagent), is closed. Nobody can tell whether it was waiting for that, so the
   list says "May not be finished" and what was running: tick **Continue it when
-  you're back**, or it stays as it is. Its teammate gets the report either way. A bar over every chat counts them ("Heading out: 3 of 5
-  stopped, 2 still saving") and turns green when it's safe to close. After 5
-  minutes whoever is left is stopped, with the last known step in the list.
+  you're back**, or it stays as it is. Its teammate gets the report either way.
+  A bar at the top counts them ("Heading out: 3 of 5 stopped, 2 still saving")
+  and turns green when it's safe to close. It shows on every page: a chat, no
+  chat open, a teammate's page, Slack, usage and settings. After 5 minutes
+  whoever is left is stopped, with the last known step in the list.
   Click the bar for the list: chat, teammate, what stopped, where it was, or
   that it failed.
   - While it's on, you can write as usual, and the teammates answer briefly.
