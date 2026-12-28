@@ -1318,6 +1318,8 @@
     setAsksOpen(open);
     if (open) tidyAsks();
   });
+  // In a narrower window the side panel lies over the chat instead of beside it (style.css has the same width).
+  const panelOverlays = () => matchMedia("(max-width: 1100px)").matches;
   /** × on either panel, and Esc, close the side panel: Waiting on you doesn't fall back to Sessions. */
   function closePanels() {
     if (!$("asks").hidden) setAsksOpen(false);
@@ -1332,7 +1334,9 @@
     if (!pop.hidden) return (pop.hidden = true);
     if (replyTo) return setReply(null);
     if (tx) return closeTranscript();
-    if (!$("asks").hidden || !$("app").classList.contains("sessions-closed")) return closePanels();
+    // A panel docked beside the chat isn't something to cancel: Esc leaves it as you had it, unless you're in it.
+    const panel = !$("asks").hidden || !$("app").classList.contains("sessions-closed");
+    if (panel && (panelOverlays() || e.target.closest(".panel"))) return closePanels();
     closeChannel();
   });
 
@@ -1399,8 +1403,7 @@
       return renderAsks();
     }
     if (d.askShow) {
-      // On a narrow screen the panel lies over the chat.
-      if (matchMedia("(max-width: 1100px)").matches) setAsksOpen(false);
+      if (panelOverlays()) setAsksOpen(false);
       return gotoMessage(d.askShow);
     }
     const id = d.askDone || d.askReopen;

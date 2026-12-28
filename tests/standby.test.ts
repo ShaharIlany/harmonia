@@ -88,8 +88,25 @@ test.skipIf(!has)("Esc closes the chat: its new messages are unread, the draft s
     await sleep(250);
   }
   await page.ev(`(() => { const i = document.getElementById('input'); i.value = 'half a thought'; i.focus(); })()`);
-  await esc(); // the side panel is open at this width and goes first
-  expect(await page.ev(`TeamApp.S.view`)).toBe("channel");
+  // The panel docked beside the chat at this width isn't in the way, and is still there when the chat is reopened.
+  const docked = `!document.getElementById('app').classList.contains('sessions-closed')`;
+  const shown = `document.getElementById('sessions').getClientRects().length > 0`;
+  expect(await page.ev(shown)).toBe(true);
+  await esc();
+  expect(await page.ev(`TeamApp.S.view`)).toBe("standby");
+  expect(await page.ev(shown)).toBe(false);
+  await page.ev(`TeamApp.openChannel(${JSON.stringify(ch)})`);
+  expect(await page.ev(shown)).toBe(true);
+  // From inside it, and when it lies over the chat in a narrower window, Esc closes the panel first.
+  for (const [width, from] of [[1280, `#sessions button`], [900, `#input`]] as const) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.ev(`(() => { if (!(${docked})) document.getElementById('toggle-sessions').click(); document.querySelector('${from}').focus(); })()`);
+    await esc();
+    expect(await page.ev(`TeamApp.S.view`)).toBe("channel");
+    expect(await page.ev(docked)).toBe(false);
+  }
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await page.ev(`document.getElementById('input').focus()`);
   await esc();
   expect(await page.ev(`TeamApp.S.view`)).toBe("standby");
 
