@@ -8,7 +8,7 @@ import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { line } from "./lines";
 import { senderForToken, type Sender } from "./senders";
-import { channels, messages, type Channel } from "./store";
+import { CHANNEL_NAME, CHANNEL_NAME_ERROR, channels, messages, type Channel } from "./store";
 
 export type McpDeps = {
   /** Posts as the sender, the way a message typed in the app is posted (routing, @mentions, Slack). */
@@ -95,7 +95,7 @@ function server(sender: Sender, deps: McpDeps): McpServer {
     {
       description: "Makes a new channel. The teammates' jobs in it work in its folder: Harmonia's default working folder, or one an existing channel already works in.",
       inputSchema: {
-        name: z.string().min(1).max(80).describe("The channel's name."),
+        name: z.string().min(1).max(80).describe("The channel's name, in English: letters, numbers, spaces and punctuation."),
         folder: z.string().optional().describe("The working folder: Harmonia's default one (the default) or another channel's (list_channels shows them)."),
       },
     },
@@ -105,6 +105,7 @@ function server(sender: Sender, deps: McpDeps): McpServer {
       const allowed = new Set([deps.defaultCwd, ...reachable().map((c) => c.cwd)].map((f) => resolve(f)));
       if (!allowed.has(cwd)) return text(`A channel made here can only work in Harmonia's default folder (${deps.defaultCwd}) or in a folder another channel works in. Make it in Harmonia to use ${cwd}.`, true);
       if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return text(`No such folder: ${cwd}`, true);
+      if (!CHANNEL_NAME.test(name.trim())) return text(CHANNEL_NAME_ERROR, true);
       const ch = deps.create(name.trim(), cwd);
       return text(`Made #${ch.name} (channel id ${ch.id}), working in ${cwd}.`);
     },
