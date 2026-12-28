@@ -258,6 +258,12 @@ Jobs and memories stay.
   its message menu, the sidebar or View in Claude in Slack, once the job has
   ended. Not while it runs: the app would resume the session next to the
   job's own run, answer the last step on its own and fork the session.
+- **Channel names** are in English: letters, numbers, spaces and punctuation.
+  Spaces and punctuation become hyphens, and capitals become small letters.
+  Anything else (another alphabet, accents, emoji) is refused, in New channel,
+  in Slack's `new channel` and through MCP. A Slack channel with such a name
+  still links, as `#slack-channel` here. What's written in a channel can be in
+  any language.
 - **Menus:** right-click (or Shift+F10 on, or on a phone long-press) a message, a channel or a
   teammate. A message: react, reply, copy, try again, open or stop its job,
   message the teammate, and when it was sent and what it cost. A channel: mark

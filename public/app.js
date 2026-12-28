@@ -14,6 +14,7 @@
     activity: {}, // channelId → { agentId: status }
     unread: {},
     defaultCwd: "",
+    channelName: "",
     cli: null,
     usage: null, // { fiveHour: { utilization, resetsAt }, sevenDay: {...}, at }
     sessions: [], // the six chat sessions: { agentId, sessionId, busyIn, activity, queue, turns, cost, context, cacheRead, inputTotal }
@@ -1986,7 +1987,10 @@
   function showSlug() {
     $("new-channel-name").removeAttribute("aria-invalid");
     const name = $("new-channel-name").value.trim();
-    $("new-channel-slug").textContent = name && channelSlug(name) !== name ? `Will be created as #${channelSlug(name)}` : "";
+    $("new-channel-slug").classList.remove("bad");
+    // No preview for a name the server is going to refuse (its rule comes with the state).
+    const ok = new RegExp(S.channelName).test(name);
+    $("new-channel-slug").textContent = ok && channelSlug(name) !== name ? `Will be created as #${channelSlug(name)}` : "";
   }
   const folderExists = (path) => api("/api/folder-check", { path }).then((r) => r.exists, () => true);
   let folderTimer;
@@ -2008,6 +2012,7 @@
     $("new-channel-form").reset();
     $("new-channel-error").textContent = "";
     $("new-channel-slug").textContent = "";
+    $("new-channel-slug").classList.remove("bad");
     $("new-channel-name").removeAttribute("aria-invalid");
     // The current channel's folder, if it's still there; else the default working folder.
     const here = currentChannel()?.cwd;
@@ -2035,9 +2040,12 @@
       if (!S.channels.find((c) => c.id === ch.id)) S.channels.push(ch);
       openChannel(ch.id);
     } catch (err) {
-      $("new-channel-error").textContent = err.message;
-      // Point at the field that's wrong.
-      const field = /folder/i.test(err.message) ? $("new-channel-cwd") : $("new-channel-name");
+      // Point at the field that's wrong. A name's error goes right under it, a folder's at the bottom.
+      const folder = /folder/i.test(err.message);
+      $("new-channel-error").textContent = folder ? err.message : "";
+      $("new-channel-slug").textContent = folder ? $("new-channel-slug").textContent : err.message;
+      $("new-channel-slug").classList.toggle("bad", !folder);
+      const field = folder ? $("new-channel-cwd") : $("new-channel-name");
       field.setAttribute("aria-invalid", "true");
       field.focus();
     }
@@ -2191,6 +2199,7 @@
     S.channels = st.channels;
     S.previews = st.previews || {};
     S.defaultCwd = st.defaultCwd;
+    S.channelName = st.channelName;
     setRoster(st.roster);
     setSlack(st.slack, st.slackLinks);
     S.senders = st.senders || [];

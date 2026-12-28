@@ -231,6 +231,10 @@ export const saveChannels = () => write(join(DATA, "channels.json"), () => [...c
 export const saveMessages = (channelId: string) =>
   write(join(MSG_DIR, `${channelId}.json`), () => messages.get(channelId) ?? []);
 
+/** What a new channel's name may be: English letters, digits, spaces and punctuation, with a letter or digit among them. */
+export const CHANNEL_NAME = /^[\s!-~]*[A-Za-z0-9][\s!-~]*$/;
+export const CHANNEL_NAME_ERROR = "Use English letters and numbers. No other alphabets, accents or emoji.";
+
 export function createChannel(name: string, cwd: string, dm?: string): Channel {
   const slug = name.toLowerCase().replace(/[^\p{L}\d]+/gu, "-").replace(/^-|-$/g, "") || "channel";
   const ch: Channel = {

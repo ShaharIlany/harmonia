@@ -110,6 +110,10 @@ test("a sender's token lists the five tools, and its message posts as the sender
 
 test("create_channel and archive_channel, and nothing posts in an archived channel", async () => {
   const { token } = await addSender({ name: "Archiver" });
+  const hebrew = await call(token, "create_channel", { name: "תיקון" });
+  expect(hebrew.isError).toBe(true);
+  expect(hebrew.content[0].text).toContain("English");
+  expect((await channelsNow()).some((c) => c.name === "תיקון")).toBe(false);
   expect((await call(token, "create_channel", { name: "From MCP" })).content[0].text).toContain("#from-mcp");
   expect((await channelsNow()).some((c) => c.name === "from-mcp")).toBe(true);
   expect((await call(token, "archive_channel", { channel: "#from-mcp" })).isError).toBeUndefined();
