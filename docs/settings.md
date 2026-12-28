@@ -3,8 +3,8 @@
 Two places hold settings: `settings.json` in the data folder, and environment
 variables. The **Setup check** link at the bottom of the sidebar opens a page
 that shows most of the `settings.json` keys and edits them (see the
-[Mac app](mac-app.md)). Changes to all but `protectedAllow`, `protectedGuard`
-and `permissionMode` need a restart: the page's **Restart now** restarts
+[Mac app](mac-app.md)). Changes to all but `protectedAllow`, `protectedGuard`,
+`permissionMode` and `pauseAfterTurns` need a restart: the page's **Restart now** restarts
 Harmonia in its app, right away when no teammate or job is working, else as soon
 as none is (**Restart when idle**). It never cuts anyone off.
 
@@ -24,6 +24,7 @@ The data folder is `~/Library/Application Support/Harmonia` on a Mac,
 | `protectedAllow` | `[]` | Folders macOS protects that teammates may use anyway, like `["~/Downloads"]`. Mac only. Read on every turn, no restart. |
 | `protectedGuard` | `true` | `false` turns the macOS sandbox off. Mac only. Read on every turn, no restart. |
 | `permissionMode` | `bypass` where the sandbox is on (the Mac), else `acceptEdits` | What a channel with no Permissions choice of its own gets for its jobs: `bypass`, `acceptEdits` or `ask`. On the settings page as "Permissions for new channels". Read on every run, no restart. |
+| `pauseAfterTurns` | `8` | How many teammate turns after your message before the chat pauses and waits for you: a whole number from 1, or `"off"` for no pause. Anything else means 8. With Off, teammates can keep waking each other, which uses tokens, until you stop them. On the settings page as "Pause the chat after". A new number counts from your next message or Continue, `"off"` from the next turn; no restart. |
 | `autoUpdate` | `true` | `false` only shows updates, without installing them. |
 | `updateFrom` | `release` | `source` follows a branch's commits instead of releases. |
 | `updateBranch` | the branch the app was built from (`main`) | With `"updateFrom": "source"`, the branch to follow. |
