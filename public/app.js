@@ -154,9 +154,25 @@
   ];
   const statusLabel = (id) => (STATUSES.find((x) => x.id === (id || "")) || {}).label || "";
   let showArchived = store.get("harmonia:archived-open") === "1";
+  /** Who's thinking or writing here now. Not S.activity: it also lists a teammate still busy in another channel. */
+  const writingIn = (c) => S.sessions.filter((x) => x.busyIn === c.id).map((x) => byId(x.agentId)).filter(Boolean);
+  const runningJobs = (c) => (c.jobs || []).filter((j) => j.status === "running");
+  /** The marks next to a row's name: dots while someone's writing there, a spinner (and how many) while jobs run there. */
+  function activityMarks(c) {
+    const writing = writingIn(c), jobs = runningJobs(c);
+    // The list is drawn again on every job step: starting each animation at the clock's phase keeps it from jumping back.
+    const mark = (cls, label, inner) => `<span class="act ${cls}" style="--at:-${Date.now() % 6000}ms" role="img" aria-label="${esc(label)}" title="${esc(label)}">${inner}</span>`;
+    const names = (list) => list.map((t) => t.name).join(", ");
+    return (
+      (writing.length ? mark("act-writing", `${names(writing)} ${writing.length > 1 ? "are" : "is"} writing`, `<span class="dots"><i></i><i></i><i></i></span>`) : "") +
+      (jobs.length
+        ? mark("act-jobs", `${jobs.length} job${jobs.length > 1 ? "s" : ""} running: ${names([...new Set(jobs.map((j) => byId(j.agentId)).filter(Boolean))])}`, `${ic("loader", "xs spin")}${jobs.length > 1 ? jobs.length : ""}`)
+        : "")
+    );
+  }
   /** The chat list's second line: who said what last, or who's typing right now. */
   function previewHtml(c) {
-    const typing = Object.keys(S.activity[c.id] || {}).map(byId).filter(Boolean);
+    const typing = writingIn(c);
     if (typing.length) return `<span class="c-typing">${c.dm ? "" : `${esc(typing.map((t) => t.name).join(", "))} ${typing.length > 1 ? "are" : "is"} `}typing…</span>`;
     const m = S.previews[c.id];
     if (!m || (m.author === "system" && !m.text)) return `<span class="c-folder">${esc(c.cwd.replace(/^\/Users\/[^/]+/, "~"))}</span>`;
@@ -179,16 +195,15 @@
       const n = archived ? 0 : S.unread[c.id] || 0;
       const active = S.view === "channel" && c.id === S.current;
       const last = S.previews[c.id];
-      // Channels you're working in show their last message under the name; the rest are one line. Typing never changes a
-      // row's height (rows below would jump): a two-line row shows it in its second line, a one-line row in place of the time.
+      // Channels you're working in show their last message under the name; the rest are one line. The activity marks
+      // never change a row's height (rows below would jump).
       const tall = c.status === "inProgress" || c.status === "waiting";
-      const typing = !tall && Object.keys(S.activity[c.id] || {}).length;
       const task = c.task ? ` <span class="badge mono" title="ClickUp ${esc(c.task.id)}">${esc(c.task.id)}</span>` : "";
       const name = tall
-        ? `<span class="two"><span class="nm"><span>${esc(c.name)}</span>${task}</span><span class="sub">${previewHtml(c)}</span></span>`
-        : `<span class="lbl">${esc(c.name)}</span>${task}`;
+        ? `<span class="two"><span class="nm"><span>${esc(c.name)}</span>${activityMarks(c)}${task}</span><span class="sub">${previewHtml(c)}</span></span>`
+        : `<span class="lbl nm"><span>${esc(c.name)}</span>${activityMarks(c)}</span>${task}`;
       return `<li><button data-ch="${c.id}" class="row ${tall ? "tall" : ""} ${active ? "active" : ""} ${n ? "has-unread" : ""} ${c.status === "archived" ? "archived" : ""}" aria-haspopup="menu">
-        ${ic(archived ? "archive" : "hash", "sm hash")}${name}<span class="meta ${typing ? "busy" : ""}">${typing ? "typing…" : last && !n ? listTime(last.ts) : ""}</span>
+        ${ic(archived ? "archive" : "hash", "sm hash")}${name}<span class="meta">${last && !n ? listTime(last.ts) : ""}</span>
         ${muted.has(c.id) ? `<span class="flag" title="Muted">${ic("bell-off", "xs")}</span>` : ""}${pinned.has(c.id) ? `<span class="flag" title="Pinned">${ic("pin", "xs")}</span>` : ""}${n ? `<span class="unread ${muted.has(c.id) ? "muted" : ""}">${n}</span>` : ""}</button></li>`;
     };
     const byLatest = (a, b) => ((S.previews[b.id] || {}).ts || 0) - ((S.previews[a.id] || {}).ts || 0);
@@ -212,22 +227,21 @@
         return `<li class="group-h ch-group">${st.id ? `<span class="dot status-dot s-${st.id}" aria-hidden="true"></span>` : ""}${st.label}</li>` + list.map(row).join("");
       }).join("") +
       (q && !shown.length && !mates.length ? `<li class="c-none">Nothing matches “${esc(S.filter)}”.</li>` : "");
-    const busy = new Set([
-      ...S.sessions.filter((x) => x.busyIn).map((x) => x.agentId),
-      ...S.channels.flatMap((c) => (c.jobs || []).filter((j) => j.status === "running").map((j) => j.agentId)),
-    ]);
+    const inJob = new Set(S.channels.flatMap((c) => runningJobs(c).map((j) => j.agentId)));
+    const busy = new Set([...inJob, ...S.sessions.filter((x) => x.busyIn).map((x) => x.agentId)]);
     // Each teammate is a DM: click to write to them alone. Their settings are in the row's menu and the DM's header.
     $("people").innerHTML = mates
       .map((t) => {
         const c = dmWith(t.id);
         const n = (c && S.unread[c.id]) || 0;
         const last = c && S.previews[c.id];
-        const typing = c && Object.keys(S.activity[c.id] || {}).length;
         const active = (S.view === "channel" && c && c.id === S.current) || S.view === t.id;
-        const meta = typing ? "typing…" : busy.has(t.id) ? "in a job" : last && !n ? listTime(last.ts) : "";
+        // "in a job" is for a job somewhere else: what happens in the DM itself has its marks by the name.
+        const away = inJob.has(t.id) && !(c && runningJobs(c).length);
+        const meta = away ? "in a job" : last && !n ? listTime(last.ts) : "";
         return `<li><button class="row person ${active ? "active" : ""} ${n ? "has-unread" : ""}" style="--c:${t.color}" data-person="${t.id}" title="Message ${esc(t.name)} (${esc(t.role)})" aria-haspopup="menu">
-          <span class="avatar xs">${t.avatar}<span class="presence ${busy.has(t.id) || typing ? "busy" : ""}"></span></span><span class="lbl">${esc(t.name)}</span>
-          <span class="meta ${busy.has(t.id) || typing ? "busy" : ""}">${meta}</span>${c && muted.has(c.id) ? `<span class="flag" title="Muted">${ic("bell-off", "xs")}</span>` : ""}${n ? `<span class="unread ${c && muted.has(c.id) ? "muted" : ""}">${n}</span>` : ""}</button></li>`;
+          <span class="avatar xs">${t.avatar}<span class="presence ${busy.has(t.id) ? "busy" : ""}"></span></span><span class="lbl nm"><span>${esc(t.name)}</span>${c ? activityMarks(c) : ""}</span>
+          <span class="meta ${away ? "busy" : ""}">${meta}</span>${c && muted.has(c.id) ? `<span class="flag" title="Muted">${ic("bell-off", "xs")}</span>` : ""}${n ? `<span class="unread ${c && muted.has(c.id) ? "muted" : ""}">${n}</span>` : ""}</button></li>`;
       })
       .join("");
   }
@@ -2076,11 +2090,9 @@
       }
     } else if (e.type === "activity") {
       const a = (S.activity[e.channelId] ||= {});
-      const was = !!a[e.agentId];
       if (e.status) a[e.agentId] = e.status;
       else delete a[e.agentId];
       if (e.channelId === S.current) renderTyping();
-      if (was !== !!e.status) renderSidebar(); // "Elliot is typing…" in the chat list
     } else if (e.type === "channel") {
       const i = S.channels.findIndex((c) => c.id === e.channel.id);
       if (i >= 0) S.channels[i] = e.channel;

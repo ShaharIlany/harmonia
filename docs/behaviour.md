@@ -315,6 +315,10 @@ Jobs and memories stay.
   you can't post, nobody is woken there, and archiving is refused while a
   teammate or job is still working in the channel. Unarchive from the bar at
   the bottom of an archived channel, or from its menu.
+- **Activity marks:** next to a channel's or DM's name, moving dots while a
+  teammate is thinking or writing there (not while it's only queued), and a
+  spinner while jobs run there, with their number when more than one. Hover for
+  who. A job waiting for your OK isn't running: its card shows in the chat.
 - **Errors:** a failed turn leaves its messages unread, and the error has a
   **Try again** button. A chat session file that disappeared is replaced by a
   new session automatically.
