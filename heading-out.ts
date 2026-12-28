@@ -31,6 +31,8 @@ export type StoppedItem = {
   events?: string[]; // notes the teammate hasn't read (Team.events)
   refused?: string[]; // jobs a reply wanted to start
   over?: boolean; // a job still open when it was listed, but with nothing left to do: it never goes on
+  left?: string[]; // a job that had answered: what it had left running. Nobody can tell whether it was waiting for that, so you say
+  carryOn?: boolean; // and you said it goes on
   follow?: string; // the message Mozart picks someone for once you're back
   route?: Route; // what it needs to know for that
   needs?: string[]; // the rules its open cards ask for
@@ -47,7 +49,7 @@ export type Route = { waitingOn?: string; addressed?: string[]; asked?: string[]
  */
 export type HeadingOut = { on: boolean; since?: number; items: StoppedItem[]; sendTo?: string; damaged?: string; going?: StoppedItem[] };
 /** What the page gets: the list without the bookkeeping. `unsaved`: it isn't on disk, so closing now would lose it. */
-export type HeadingOutView = { on: boolean; sendTo: string; unsaved?: boolean; damaged?: string; items: Pick<StoppedItem, "id" | "channelId" | "chat" | "agentId" | "kind" | "what" | "where" | "state" | "jobId" | "resumed">[] };
+export type HeadingOutView = { on: boolean; sendTo: string; unsaved?: boolean; damaged?: string; items: (Pick<StoppedItem, "id" | "channelId" | "chat" | "agentId" | "kind" | "what" | "where" | "state" | "jobId" | "resumed" | "carryOn"> & { unsure?: boolean })[] };
 
 export const HEADING_OUT_FILE = join(DATA, "heading-out.json");
 
@@ -57,7 +59,7 @@ const texts = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x
 const validItem = (i: any): i is StoppedItem =>
   !!i && typeof i === "object" && ["id", "channelId", "chat", "agentId", "what", "where"].every((k) => typeof i[k] === "string") &&
   KINDS.includes(i.kind) && Object.hasOwn(STATE_WORDS, i.state) && (i.kind !== "job" || typeof i.jobId === "string") &&
-  [i.allow, i.events, i.refused, i.needs, i.route?.addressed, i.route?.asked].every(texts);
+  [i.allow, i.events, i.refused, i.needs, i.left, i.route?.addressed, i.route?.asked].every(texts);
 
 /** Never throws: a bad list mustn't keep Harmonia from opening. */
 export function readHeadingOut(): HeadingOut {
@@ -118,8 +120,12 @@ export function writeHeadingOut(h: HeadingOut): boolean {
 /** Who gets the list: your last pick, else Emily, else the first teammate. */
 export const sendToDefault = (h: HeadingOut) => (h.sendTo && teammate(h.sendTo) ? h.sendTo : teammate("emily") ? "emily" : (ROSTER[0]?.id ?? ""));
 
+/** A job that had answered, with something it started still running: a dev server, or tests it wanted to look at. */
+export const unsure = (i: StoppedItem) => i.state === "done" && !!i.left?.length;
+
 /** Where it was, after what it still needs from you: that changes with each card you answer. */
-const whereOf = (i: StoppedItem) => (i.needs?.length ? `Needs your OK for ${i.needs.join(", ")}: the card is in its chat.\n${i.where}` : i.where);
+const whereOf = (i: StoppedItem) =>
+  i.needs?.length ? `Needs your OK for ${i.needs.join(", ")}: the card is in its chat.\n${i.where}` : unsure(i) ? `Still running when it was stopped: ${i.left!.join(", ")}.\n${i.where}` : i.where;
 
 export const headingOutView = (h: HeadingOut, unsaved = false): HeadingOutView => ({
   on: h.on,
@@ -127,8 +133,8 @@ export const headingOutView = (h: HeadingOut, unsaved = false): HeadingOutView =
   ...(unsaved && { unsaved }),
   ...(h.damaged && { damaged: h.damaged }),
   items: h.items.map((i) => {
-    const { id, channelId, chat, agentId, kind, what, state, jobId, resumed } = i;
-    return { id, channelId, chat, agentId, kind, what, where: whereOf(i), state, jobId, resumed };
+    const { id, channelId, chat, agentId, kind, what, state, jobId, resumed, carryOn } = i;
+    return { id, channelId, chat, agentId, kind, what, where: whereOf(i), state, jobId, resumed, ...(unsure(i) && { unsure: true, carryOn }) };
   }),
 });
 
@@ -162,7 +168,7 @@ export function savedReport(text: string, last = text): { finished: boolean; rep
 }
 
 /** A job that "Resume everything" continues. The others ended, or wait for your OK. */
-export const goesOn = (i: StoppedItem) => !i.over && (i.state === "saving" || i.state === "paused" || i.state === "cut");
+export const goesOn = (i: StoppedItem) => (!i.over && (i.state === "saving" || i.state === "paused" || i.state === "cut")) || (unsure(i) && !!i.carryOn);
 
 /** Still worth something to someone: not picked up yet, and not simply over. */
 export const isOpen = (i: StoppedItem) => !i.resumed && (i.state !== "done" || !!i.events?.length || !!i.follow);
@@ -180,7 +186,7 @@ const STATE_WORDS: Record<StoppedItem["state"], string> = {
 export function listMessage(items: StoppedItem[]): string {
   const rows = items.map((i) => {
     const allowed = i.allow?.length ? ` ${USER_NAME} allowed ${i.allow.join(", ")} meanwhile.` : "";
-    return `- **${i.chat}** · ${i.agentId ? nameOf(i.agentId) : "nobody yet"} · ${i.what} (${STATE_WORDS[i.state]})${allowed}\n  ${clip(whereOf(i).replace(/\s+/g, " ").trim(), 600)}`;
+    return `- **${i.chat}** · ${i.agentId ? nameOf(i.agentId) : "nobody yet"} · ${i.what} (${unsure(i) ? "may not be finished" : STATE_WORDS[i.state]})${allowed}\n  ${clip(whereOf(i).replace(/\s+/g, " ").trim(), 600)}`;
   });
   return `${USER_NAME} is back. This stopped when Harmonia closed, and nothing here has been resumed:\n\n${rows.join("\n")}\n\nGo over it with ${USER_NAME}: what to pick up, and what can wait. Each job is continued by its own teammate, in its own chat.`;
 }

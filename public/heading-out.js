@@ -40,24 +40,26 @@
   function row(i) {
     const c = S.channels.find((x) => x.id === i.channelId);
     const t = byId(i.agentId);
-    const state = i.resumed ? "Resumed" : STATE[i.state];
+    const state = i.resumed ? "Resumed" : i.unsure ? "May not be finished" : STATE[i.state];
     const where = i.where.length > 220 ? `<details data-id="${i.id}"><summary dir="auto">${esc(i.where.slice(0, 200))}…</summary><div dir="auto">${esc(i.where)}</div></details>` : `<div dir="auto">${esc(i.where)}</div>`;
     return `<li>
       <div class="out-top">
         ${c ? `<button type="button" class="out-chat" data-out-open="${c.id}">${esc(chLabel(c))}</button>` : `<span class="out-chat">${esc(i.chat)}</span>`}
         <span class="out-who">${esc(t ? t.name : i.agentId || "Nobody yet")}</span>
-        <span class="badge${i.state === "saving" || i.state === "card" || i.state === "failed" ? " warn" : ""}">${state}</span>
+        <span class="badge${i.state === "saving" || i.state === "card" || i.state === "failed" || i.unsure ? " warn" : ""}">${state}</span>
       </div>
       <div class="out-what" dir="auto">${esc(i.what)}</div>
       <div class="out-where">${where}</div>
+      ${i.unsure && !i.resumed ? `<label class="out-continue"><input type="checkbox" data-out-continue="${i.id}"${i.carryOn ? " checked" : ""}> Continue it when you're back</label>` : ""}
     </li>`;
   }
 
   function renderList(items) {
     const n = saving();
-    const nothing = !items.some((i) => i.state !== "done");
+    const nothing = !items.some((i) => i.state !== "done" || i.carryOn);
     const opened = new Set([...$("out-list").querySelectorAll("details[open]")].map((d) => d.dataset.id));
     const focus = document.activeElement?.closest?.("#out-list li");
+    const box = document.activeElement?.matches?.("[data-out-continue]");
     const at = focus ? [...$("out-list").children].indexOf(focus) : -1;
     $("out-title").textContent = barText();
     $("out-hint").textContent = out().unsaved
@@ -69,7 +71,7 @@
       : "Nothing was running. It stays on until you're back.";
     $("out-list").innerHTML = items.map(row).join("");
     for (const d of $("out-list").querySelectorAll("details")) d.open = opened.has(d.dataset.id);
-    if (at >= 0) $("out-list").children[at]?.querySelector("button, summary")?.focus();
+    if (at >= 0) $("out-list").children[at]?.querySelector(box ? "input" : "button, summary")?.focus();
     $("out-saving").hidden = !n;
     $("out-saving").textContent = `${n} still saving. Resuming lets ${n > 1 ? "them" : "it"} go on; sending the list stops ${n > 1 ? "them" : "it"} right away.`;
     $("out-resume").textContent = nothing ? "Back on" : "Resume everything";
@@ -103,6 +105,17 @@
     if (!b) return;
     dialog.close();
     openChannel(b.dataset.outOpen);
+  });
+  $("out-list").addEventListener("change", async (e) => {
+    const id = e.target.dataset.outContinue;
+    if (!id) return;
+    $("out-error").textContent = "";
+    try {
+      S.headingOut = await api("/api/heading-out/continue", { id, on: e.target.checked });
+    } catch (err) {
+      $("out-error").textContent = err.message;
+    }
+    render();
   });
   dialog.addEventListener("close", () => (leftOut = null));
 

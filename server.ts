@@ -533,6 +533,10 @@ Bun.serve({
         return json(team.headingOut());
       }
       if (p === "/api/heading-out/resume" && post) return json({ skipped: team.resumeStopped() });
+      if (p === "/api/heading-out/continue" && post) {
+        if (!team.carryOn(String(body.id ?? ""), body.on === true)) return json({ error: "That job isn't in the list any more." }, 409);
+        return json(team.headingOut());
+      }
       if (p === "/api/heading-out/send" && post) {
         const id = String(body.agentId ?? "");
         if (!teammate(id)) return json({ error: "No such teammate." }, 404);

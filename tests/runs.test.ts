@@ -224,6 +224,91 @@ unixTest("an answer with a timed command still running says the run goes on; one
   expect(told).toEqual([[["the tests"], true], [["the tests"], false], [[], false]]);
 });
 
+unixTest("a crash while a note is being written leaves no half note under a run's name", async () => {
+  const script = join(data, "crash.ts");
+  // The server dies when half of the note is on disk.
+  writeFileSync(script, `
+    import { mock } from "bun:test";
+    const fs = { ...(await import("node:fs")) };
+    const write = fs.writeFileSync;
+    mock.module("node:fs", () => ({ ...fs, writeFileSync: (f, text) => { if (!f.includes("claude-runs")) return write(f, text); write(f, text.slice(0, text.length / 2)); process.kill(process.pid, "SIGKILL"); } }));
+    const { noteRun } = await import(${JSON.stringify(join(ROOT, "runs.ts"))});
+    noteRun(4242, "aaa");
+  `);
+  const p = Bun.spawn([process.execPath, script], { env: { ...process.env, HARMONIA_DATA: data }, stderr: "pipe" });
+  await p.exited;
+  expect(p.signalCode).toBe("SIGKILL"); // it got that far
+  expect(readdirSync(join(data, "claude-runs")).filter((f) => f.endsWith(".json"))).toEqual([]);
+});
+
+unixTest("a wait for an old run is told once, with its number, and it's still the only run on the session", async () => {
+  const run = await process_();
+  note(run.pid);
+  const r = await asServer(`
+    const { Team } = await import(${JSON.stringify(join(ROOT, "team.ts"))});
+    const { createChannel, messages } = await import(${JSON.stringify(join(ROOT, "store.ts"))});
+    const ch = createChannel("stuck", process.env.HARMONIA_DATA);
+    ch.jobs.push({ id: "j1", kind: "job", agentId: "leo", sessionId: "aaa", title: "t", brief: "b", status: "stopped", startedAt: 1, cost: 0, allowed: [] });
+    const team = new Team(() => {}, "http://127.0.0.1:0");
+    team.wake = () => {};
+    team.stuckAfter = 100;
+    const said = () => messages.get(ch.id).filter((m) => m.author === "system").map((m) => m.text);
+    team.runJob(ch, ch.jobs[0], "go on", true);
+    for (let i = 0; i < 150 && !said().length; i++) await Bun.sleep(100);
+    await Bun.sleep(3000); // another try or two
+    const waiting = { said: said(), status: ch.jobs[0].status, activity: ch.jobs[0].activity };
+    let up = true; try { process.kill(${run.pid}, 0); } catch { up = false; }
+    team.stopJob(ch, "j1");
+    while (team.jobRuns.size) await Bun.sleep(50);
+    return { ...waiting, up };
+  `, "exit 1");
+  expect(r.said).toHaveLength(1);
+  expect(r.said[0]).toContain(`process ${run.pid}`);
+  expect(r.said[0]).toContain(`kill ${run.pid}`);
+  expect(r).toMatchObject({ status: "running", activity: "waiting: its run from before Harmonia closed may still be going", up: true });
+}, 40_000);
+
+unixTest("a job stopped while it waits for an old run is told its new brief when you're back, with the message it hadn't read", async () => {
+  const run = await process_();
+  note(run.pid);
+  const r = await asServer(`
+    const { Team } = await import(${JSON.stringify(join(ROOT, "team.ts"))});
+    const { createChannel } = await import(${JSON.stringify(join(ROOT, "store.ts"))});
+    // A job's input stays open until it has answered, so this one answers to its first line.
+    await Bun.write(Bun.which("claude"), \`#!\${process.execPath}
+      for await (const l of console) {
+        console.log(JSON.stringify({ ...JSON.parse(l), isReplay: true }));
+        console.log(JSON.stringify({ type: "result", result: JSON.parse(l).message.content, usage: {}, total_cost_usd: 0 }));
+        process.exit(0);
+      }\`);
+    const ch = createChannel("brief", process.env.HARMONIA_DATA);
+    ch.jobs.push({ id: "j1", kind: "job", agentId: "leo", sessionId: "aaa", title: "t", brief: "the first brief", status: "done", startedAt: 1, cost: 0, allowed: [] });
+    ch.nextJob = 2;
+    const team = new Team(() => {}, "http://127.0.0.1:0");
+    team.wake = () => {};
+    team.startJob(ch, "leo", { title: "t2", brief: "the NEW brief", continue_job: "j1" });
+    const job = ch.jobs[1];
+    const refused = team.messageJob(ch, "leo", "j2", "hello");
+    job.messages = [{ id: "m", at: 1, text: "use port 5000" }]; // one its last run hadn't read
+    const stopped = async () => { while (team.jobRuns.size) await Bun.sleep(50); };
+    // Twice: it's stopped again before it has read anything.
+    for (const round of [1, 2]) {
+      team.headOut();
+      team.cutSaving();
+      await stopped();
+      if (round === 2) process.kill(${run.pid}, "SIGKILL");
+      team.resumeStopped();
+    }
+    await stopped();
+    return { refused, report: job.report, left: job.unreadPrompt };
+  `, "exit 1");
+  expect(r.report.split("the NEW brief")).toHaveLength(2);
+  expect(r.report.split("use port 5000")).toHaveLength(2);
+  expect(r.report).not.toContain("Continue the job from where you stopped");
+  expect(r.left).toBeUndefined(); // read now
+  expect(r.refused).toContain("hasn't started yet");
+}, 40_000);
+
 test("a candidate's copy of the data leaves the notes out", () => {
   const skip = readFileSync(join(ROOT, "candidate.ts"), "utf8").match(/SKIP_DATA = (\[.*\]);/)![1];
   expect(JSON.parse(skip)).toContain("claude-runs");

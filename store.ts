@@ -80,6 +80,7 @@ export type Job = {
   cost: number;
   report?: string;
   messages?: JobMessage[]; // what its chat side sent it while it ran (message_job)
+  unreadPrompt?: string; // what its last run was told, without those messages, until the run has read it: one stopped before that is told it again
   allowed: string[]; // permission rules granted to this job
   allowedMeanwhile?: string[]; // the rules you allowed while it was running: it runs again with them once that run ends
   denied?: { rule: string; summary: string }[]; // what you denied since its last run began: refused that again, it posts no new card

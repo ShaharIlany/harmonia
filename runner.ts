@@ -9,7 +9,7 @@ import { setting } from "./env";
 import { guarded, PROTECTED_NOTE } from "./sandbox";
 import { recordResult, runCost, type RunKind, type RunRecord } from "./usage";
 import { stopProcessTree } from "./platform";
-import { endLeftovers, hasLeftover, noteRun } from "./runs";
+import { endLeftovers, hasLeftover, leftoverPids, noteRun } from "./runs";
 
 // Stopping a run and what it started is platform work, so it lives in platform.ts.
 export const stopTree = stopProcessTree;
@@ -64,6 +64,9 @@ export type RunOptions = {
    */
   onMessageRead?: (id: string) => void;
   onPromptRead?: () => void; // with onMessageRead: the session has read the prompt
+  /** Called once if, after `stuckAfter` ms, it still can't start: these processes, from before Harmonia closed, may be at work on its session. */
+  onStuck?: (pids: number[]) => void;
+  stuckAfter?: number;
   /** A chat turn: no agent file and no built-in tools, only the MCP servers in mcpConfig. */
   chat?: { model: string; effort: string; mcpConfig: string; tools?: string[] };
   ephemeral?: boolean; // don't save the session (dry runs)
@@ -269,9 +272,15 @@ export function runAgent(o: RunOptions): Run {
 function afterLeftovers(o: RunOptions): Run {
   let run: Run | undefined;
   let stopped = false;
+  let told = false;
+  const since = Date.now();
   const done = (async (): Promise<RunResult> => {
     for (let first = true; !stopped && !(await endLeftovers([o.sessionId])); first = false) {
       if (first) o.onActivity("waiting: its run from before Harmonia closed may still be going");
+      if (!told && !stopped && Date.now() - since >= (o.stuckAfter ?? 60_000)) {
+        told = true;
+        o.onStuck?.(leftoverPids(o.sessionId));
+      }
       await Bun.sleep(2000);
     }
     if (stopped) return { text: "Stopped before it started.", sessionId: o.sessionId, isError: true, denials: [] };

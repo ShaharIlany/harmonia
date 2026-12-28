@@ -932,6 +932,50 @@ test("the same job, with the time up or the app closed before it has stopped, go
   }
 }, 60_000);
 
+test("a job stopped with something still running may not be finished: it goes on only if you say so", async () => {
+  for (const go of [false, true]) {
+    const t = team();
+    t.closeWithin = 200;
+    const ch = createChannel(`out-unsure-${go}`, tmp);
+    t.startJob(ch, "elliot", { title: "Open", brief: "stub-open" });
+    const job = ch.jobs[0];
+    await until(() => t.answered.has(job));
+    t.headOut();
+    await until(() => saved(t) && idle(t));
+    const [item] = t.headingOut().items;
+    expect(item).toMatchObject({ state: "done", unsure: true });
+    expect(item.where).toStartWith("Still running when it was stopped: bun dev.");
+    expect(t.carryOn("nope", true)).toBe(false);
+    if (go) expect(t.carryOn(item.id, true)).toBe(true);
+    expect(!!file().items[0].carryOn).toBe(go);
+    const next = team(); // the choice is still there after a restart
+    next.resumeAfterRestart();
+    next.resumeStopped();
+    expect(next.jobRuns.has(`${ch.id}:${job.id}`)).toBe(go);
+    // Its teammate gets the report either way, and is told what's happening to the job.
+    const events = next.busy.get("elliot").events.join("\n");
+    expect(events).toContain("the server is up");
+    expect(events).toContain("may not be finished");
+    expect(events.includes("Your job j1 here goes on")).toBe(go);
+    await until(() => idle(next));
+  }
+}, 60_000);
+
+test("a job that ended with nothing running, or that you stopped, is no question", async () => {
+  const t = team();
+  const ch = createChannel("out-sure", tmp);
+  t.startJob(ch, "elliot", { title: "Quick", brief: "stub-deaf" }); // it ends by itself
+  t.startJob(ch, "leo", { title: "Open", brief: "stub-open" });
+  await until(() => t.answered.has(ch.jobs[1]));
+  t.headOut();
+  t.stopJob(ch, "j2");
+  await until(() => saved(t) && idle(t));
+  for (const i of t.headingOut().items) {
+    expect(i.unsure).toBeUndefined();
+    expect(t.carryOn(i.id, true)).toBe(false);
+  }
+}, 30_000);
+
 /** The folder a channel's messages are written to, unwritable for as long as `body` runs. */
 const diskFull = (id: string, body: () => void) => {
   const f = join(DATA, "messages", `${id}.json`);

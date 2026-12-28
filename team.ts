@@ -21,7 +21,7 @@ import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief,
 import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, allowCovers, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
 import { statusPrompt } from "./status-prompt";
-import { BACK_NOTE, BACK_PROMPT, OUT_NOTE, OUT_REFUSED, SAVE_PROMPT, SAVE_WITHIN, goesOn, headingOutView, isOpen, listMessage, readHeadingOut, savedReport, writeHeadingOut, type HeadingOutView, type Route, type StoppedItem } from "./heading-out";
+import { BACK_NOTE, BACK_PROMPT, OUT_NOTE, OUT_REFUSED, SAVE_PROMPT, SAVE_WITHIN, goesOn, headingOutView, isOpen, listMessage, readHeadingOut, savedReport, unsure, writeHeadingOut, type HeadingOutView, type Route, type StoppedItem } from "./heading-out";
 import {
   CLAUDE_PERMISSION_MODE,
   addMessage,
@@ -730,13 +730,19 @@ export class Team {
     }
   }
 
-  /** Runs a job again on its session, after it was cut off or stopped to be continued. */
-  private pickUpJob(ch: Channel, job: Job, prompt: string) {
+  /**
+   * Runs a job again on its session, after it was cut off or stopped to be continued. One stopped before it had read what
+   * it was told (it was waiting for an old run to end, say) is told that instead: its session knows nothing of it.
+   */
+  private pickUpJob(ch: Channel, job: Job, note: string, allow: string[] = []) {
+    const allowed = allow.length ? allowedPrompt(allow) : "";
+    const prompt = job.unreadPrompt ? [job.unreadPrompt, allowed].filter(Boolean).join("\n\n") : [note, allowed].filter(Boolean).join(" ");
     // What its chat side sent it: the messages it hadn't read, or all of them if it starts over from its brief.
     const sent = job.messages ?? [];
     const withMessages = (text: string, list: JobMessage[]) => [text, ...list.map((m) => composeJobMessage(job.agentId, m))].join("\n\n");
     const unread = sent.filter((m) => !m.read);
     this.runJob(ch, job, withMessages(prompt, unread), true, withMessages(job.brief, sent), unread);
+    job.unreadPrompt = prompt; // the messages are kept apart, and added again
   }
 
   // ---------- Heading out (heading-out.ts) ----------
@@ -826,7 +832,7 @@ export class Team {
         // Asked to stop before (you were back for a moment), and still at it: it's the same stop, so it isn't asked again.
         const prev = this.outJobs.get(job);
         const over = this.isOver(job);
-        const item = this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: this.lastStep(job), state: prev?.cut && !over ? "cut" : "saving", ...(over && { over }), ...(prev?.item.allow && { allow: prev.item.allow }) });
+        const item = this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: this.lastStep(job), state: prev?.cut && !over ? "cut" : "saving", ...(over && { over, left: this.leftOpen(job) }), ...(prev?.item.allow && { allow: prev.item.allow }) });
         this.goOn.delete(job);
         this.outJobs.set(job, { ...(prev ?? { asked: crypto.randomUUID() }), item });
         if (this.answered.has(job)) this.closeAnswered(ch, job);
@@ -843,6 +849,24 @@ export class Team {
     const answer = this.answered.get(job);
     return !!answer && (this.outJobs.get(job)?.read ? savedReport(job.lastText ?? "").finished : !answer.goesOn);
   }
+
+  /** What it had left running, when only that says whether it's finished. */
+  private leftOpen(job: Job) {
+    const answer = this.answered.get(job);
+    return answer?.leftRunning.length && !this.outJobs.get(job)?.read ? answer.leftRunning : undefined;
+  }
+
+  /** You say whether a job that may not be finished goes on with the rest. False when it's not in the list. */
+  carryOn(id: string, on: boolean): boolean {
+    const item = this.out.on && this.out.items.find((i) => i.id === id && !i.resumed && unsure(i));
+    if (!item) return false;
+    item.carryOn = on || undefined;
+    this.saveOut();
+    return true;
+  }
+
+  /** For the job's own teammate, before its report. */
+  private leftNote = (left?: string[]) => (left?.length ? ` It was stopped with this still running: ${left.join(", ")}. So it may not be finished: continue it (continue_job) only if ${USER_NAME} asks.` : "");
 
   /** Stops a job that has answered, and so only waits on what it left running. Not right after its answer: it's still saving its session. */
   private closeAnswered(ch: Channel, job: Job) {
@@ -938,7 +962,7 @@ export class Team {
           const report = asked?.read ? savedReport(job.lastText ?? "").report : job.lastText || item.where;
           Object.assign(job, { status: "done", activity: undefined, endedAt: Date.now(), report });
           item.where = clip(report, 4000);
-          item.events = [`[${time(Date.now())}] (event) Your job ${job.id} "${job.title}" finished just before Harmonia closed. Its report:\n${reportInChat(report, job.id)}`];
+          item.events = [`[${time(Date.now())}] (event) Your job ${job.id} "${job.title}" finished just before Harmonia closed.${this.leftNote(item.left)} Its report:\n${reportInChat(report, job.id)}`];
         }
       } else if (asked) asked.cut = true;
       run?.stop();
@@ -1006,11 +1030,10 @@ export class Team {
         if (goes || isOpen({ ...item, resumed: false })) this.startCount(ch!);
         if (goes) {
           this.safely(() => {
-            const prompt = item.allow?.length ? `${BACK_PROMPT} ${allowedPrompt(item.allow)}` : BACK_PROMPT;
             if (this.jobRuns.has(`${ch!.id}:${job!.id}`)) this.goOn.add(job!); // still stopping
             else if (!this.runningOnSession(ch!, job!)) {
               try {
-                this.pickUpJob(ch!, job!, prompt);
+                this.pickUpJob(ch!, job!, BACK_PROMPT, item.allow);
               } catch (e) {
                 // Couldn't start (its agent file is missing, say): it's no longer running, and the others go on.
                 Object.assign(job!, { status: "failed", activity: undefined, endedAt: Date.now() });
@@ -1020,7 +1043,8 @@ export class Team {
             }
           });
           back.set(ch!.id, [...(back.get(ch!.id) ?? []), `${nameOf(item.agentId)}'s job ${job!.id}`]);
-        } else if (item.kind !== "message" && (item.kind !== "job" || item.events?.length)) wakes.push({ ch: ch!, item });
+        }
+        if (goes ? item.events?.length : item.kind !== "message" && (item.kind !== "job" || item.events?.length)) wakes.push({ ch: ch!, item });
         if (msg) routes.push({ ch: ch!, msg, route: item.route ?? {} });
         if (item.kind === "message") back.set(ch!.id, [...(back.get(ch!.id) ?? []), `${nameOf(msg!.author)}'s message`]);
       }
@@ -1111,7 +1135,7 @@ export class Team {
       const key = `${ch.id}:${item.agentId}`;
       if (item.events?.length) this.events.set(key, [...item.events, ...(this.events.get(key) ?? [])]);
       if (job && goesOn(item))
-        this.queueEvent(ch, item.agentId, `Your job ${job.id} "${job.title}" stopped when Harmonia closed, and hasn't been resumed. Continue it (continue_job) only if ${USER_NAME} asks.`);
+        this.queueEvent(ch, item.agentId, `Your job ${job.id} "${job.title}" stopped when Harmonia closed, and hasn't been resumed. Continue it (continue_job) only if ${USER_NAME} asks.${job.unreadPrompt ? " It never read what it was last told, so give it that again then." : ""}`);
     }
     saveChannels();
     if (!items.length) return;
@@ -1362,6 +1386,8 @@ export class Team {
       sessionId: session.sessionId,
       resume,
       title: chatTitle(agentId),
+      onStuck: (pids) => this.sayStuck(ch, `${nameOf(agentId)}'s reply`, `stop the reply: until that process is gone, ${nameOf(agentId)} can't answer in any chat`, pids),
+      stuckAfter: this.stuckAfter,
       allowedTools: [],
       systemPrompt: chatPrompt(agentId),
       compact: t.chatCompact,
@@ -1680,7 +1706,9 @@ export class Team {
     const yes = approved.filter((a) => a !== "none");
     const m: JobMessage = { id: crypto.randomUUID(), at: Date.now(), text, ...(yes.length && { approved: yes }) };
     if (!run.send(m.id, composeJobMessage(agentId, m)))
-      return `Not delivered: job ${jobId} has already given its answer and is closing. When its report reaches you, use start_job with continue_job "${jobId}".`;
+      return job.unreadPrompt && !this.answered.has(job)
+        ? `Not delivered: job ${jobId} hasn't started yet, it waits for a run from before Harmonia closed to end. Send it again once the job is at work.`
+        : `Not delivered: job ${jobId} has already given its answer and is closing. When its report reaches you, use start_job with continue_job "${jobId}".`;
     (job.messages ??= []).push(m);
     this.logStep(job, `message from its chat side: ${text}`);
     saveChannels();
@@ -1813,7 +1841,7 @@ export class Team {
     // Every way to run a job ends here, so nothing starts while you're heading out.
     if (this.out.on && !this.resuming) return this.parkJob(ch, job, allow);
     const key = `${ch.id}:${job.id}`;
-    Object.assign(job, { status: "running", activity: "starting", endedAt: undefined });
+    Object.assign(job, { status: "running", activity: "starting", endedAt: undefined, unreadPrompt: prompt });
     job.permissionMode = permissionModeOf(ch);
     saveChannels();
     this.emitJob(ch, job);
@@ -1851,7 +1879,13 @@ export class Team {
         if (out?.asked === id) out.read = true;
         markRead((job.messages ?? []).filter((m) => m.id === id));
       },
-      onPromptRead: () => markRead(carried),
+      onPromptRead: () => {
+        delete job.unreadPrompt;
+        saveChannels();
+        markRead(carried);
+      },
+      onStuck: (pids) => this.sayStuck(ch, `${nameOf(job.agentId)}'s job ${job.id}`, "stop the job", pids),
+      stuckAfter: this.stuckAfter,
       onAnswered: (leftRunning, closesAt, goesOn) => {
         if (leftRunning) this.answered.set(job, { at: Date.now(), closesAt: closesAt ?? Date.now(), leftRunning, goesOn });
         else this.answered.delete(job);
@@ -1859,7 +1893,8 @@ export class Team {
         this.emitJob(ch, job);
         const out = this.outJobs.get(job);
         if (!out) return;
-        out.item.over = this.isOver(job);
+        const over = this.isOver(job);
+        Object.assign(out.item, { over, left: over ? this.leftOpen(job) : undefined });
         if (this.out.items.includes(out.item)) this.saveOut();
         if (leftRunning) this.closeAnswered(ch, job); // no waiting for what it left running
       },
@@ -1909,7 +1944,7 @@ export class Team {
           saveChannels();
           this.emitJob(ch, job);
           this.postCards(ch, job, denials); // answered now or later, it goes on with that
-          if (goOn) return this.pickUpJob(ch, job, allow.length ? `${BACK_PROMPT} ${allowedPrompt(allow)}` : BACK_PROMPT);
+          if (goOn) return this.pickUpJob(ch, job, BACK_PROMPT, allow);
           if (allow.length) out.item.allow = allow;
           out.item.needs = this.pendingRules(ch, job.id);
           return this.settle(out.item, cutShort ? "cut" : "paused", reported ? saved.report : step);
@@ -1918,7 +1953,9 @@ export class Team {
         // Cut off before Claude Code saved its session: start it again from its brief.
         if (!stopped && neverSaved) {
           job.cost += r.cost ?? 0;
-          return this.runJob(ch, job, fresh, false, undefined, carried);
+          this.runJob(ch, job, fresh, false, undefined, carried);
+          job.unreadPrompt = job.brief; // the messages are kept apart, as in pickUpJob
+          return;
         }
         job.cost += r.cost ?? 0;
         job.baseline ??= r.firstInput;
@@ -1954,18 +1991,20 @@ export class Team {
         this.emitJob(ch, job);
 
         if (!stopped) this.postCards(ch, job, denials);
+        const left = !stopped && job.status === "done" ? out?.item.left : undefined;
         const missed = (job.messages ?? []).filter((m) => !m.read);
         if (missed.length)
           this.queueEvent(ch, job.agentId, `Job ${job.id} "${job.title}" ended before it read ${missed.length === 1 ? "your message" : "your messages"}: ${quoted(missed)}. If it still matters, use start_job with continue_job "${job.id}".`);
         if (job.status === "done" || job.status === "failed" || (cut && stopped)) {
           const how = job.status === "done" ? "finished" : job.status === "failed" ? "failed" : "was stopped";
           const again = more.length && !stopped ? ` ${USER_NAME} allowed ${more.join(", ")} meanwhile, so it's running again, and another report follows.` : "";
-          this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${how}.${again} Its report:\n${reportInChat(text, job.id)}`);
+          this.queueEvent(ch, job.agentId, `Your job ${job.id} "${job.title}" ${how}.${this.leftNote(left)}${again} Its report:\n${reportInChat(text, job.id)}`);
           if (!this.out.on) this.wake(ch, job.agentId);
         }
         this.landed((i) => i.jobId === job.id && i.channelId === ch.id);
         if (this.out.on && out) {
           out.item.needs = job.status === "blocked" ? this.pendingRules(ch, job.id) : undefined;
+          out.item.left = left;
           out.item.events = this.takeEvents(ch, job.agentId); // its report to the chat side waits in the list
           this.settle(out.item, job.status === "blocked" ? "card" : job.status === "failed" ? "failed" : "done", stopped ? "You stopped it." : text);
         }
@@ -1974,6 +2013,22 @@ export class Team {
         else if (more.length) this.runJob(ch, job, allowedPrompt(more), true);
       });
   }
+
+  /** A run that can't start, because an old one may still be at work on its session: said once in a chat, with what you can do. */
+  private sayStuck(ch: Channel, who: string, stop: string, pids: number[]) {
+    const key = `${ch.id}:${pids}`;
+    if (!pids.length || this.stuckSaid.has(key)) return;
+    this.stuckSaid.add(key);
+    const one = pids.length === 1;
+    this.post(ch, {
+      author: "system",
+      text:
+        `${who} can't start yet. A run from before Harmonia closed (process ${pids.join(", ")}) may still be at work on the same session, and Harmonia couldn't stop it or tell for sure what it is. ` +
+        `If ${one ? "that process is" : "those processes are"} \`claude\`, quit ${one ? "it" : "them"} in Activity Monitor, or run \`kill ${pids.join(" ")}\` in Terminal: this goes on by itself then. Or ${stop}.`,
+    });
+  }
+  private stuckSaid = new Set<string>();
+  private stuckAfter = 60_000;
 
   /** An Allow / Deny card for each thing the job was refused, unless one for the same request still waits. */
   private postCards(ch: Channel, job: Job, denials: RunResult["denials"]) {

@@ -235,10 +235,12 @@ Jobs and memories stay.
   left; it approves nothing, so nobody commits or sends because of it. A reply
   that's being written gets to finish, and messages and reports a teammate
   hadn't got to wait, also one Mozart was still choosing someone for. A job
-  that had already answered, and was only held open by something it left
-  running, is closed and counts as done. If that was a command with a `timeout`
-  of its own (tests, a build), the job would have gone on when it ended, so it
-  counts as stopped and goes on later. A bar over every chat counts them ("Heading out: 3 of 5
+  that had already answered, but still had something running, is closed. If that
+  was a command with a `timeout` of its own (tests, a build), the job would have
+  gone on when it ended, so it counts as stopped and goes on later. With anything
+  else (a dev server, a command without a `timeout`, a subagent) nobody can tell, so
+  the list says "May not be finished" and what was running: tick **Continue it when
+  you're back**, or it stays as it is. Its teammate gets the report either way. A bar over every chat counts them ("Heading out: 3 of 5
   stopped, 2 still saving") and turns green when it's safe to close. After 5
   minutes whoever is left is stopped, with the last known step in the list.
   Click the bar for the list: chat, teammate, what stopped, where it was, or
@@ -259,10 +261,17 @@ Jobs and memories stay.
     halfway, or in the first 10 seconds after, what was still going comes back in
     the list. An archived chat, or a chat or teammate that's gone, is left out,
     and the list says so.
+  - A job stopped before it had read what it was told (it was still waiting for an
+    old run, say) is told that again, instead of only to continue.
   - If Harmonia was killed, the `claude` runs it left behind on these sessions
     are stopped at the next start: only processes it noted itself (`claude-runs/` in
     the data folder) whose start time still matches. One it can't be sure of is
-    left alone, and its job or teammate waits until that run is gone.
+    left alone, and its job or teammate waits until that run is gone. After a minute
+    the chat says so, with the process number and what to do.
+    With Heading out off it's the same after a crash: continuing a session stops
+    its old run first.
+    What an old run had started itself (its dev server, say) can stay up if the run
+    had to be killed by force.
   - **Send the list to …** resumes nothing: the teammate you pick gets the list
     in your DM with it, and is the pick next time (Emily at first). The list is
     cleared only once that message is saved.

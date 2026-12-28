@@ -1,7 +1,7 @@
 // The `claude` runs this Harmonia started, one small file each in the data folder ("claude-runs"), so what a killed server left
 // running can be told from everything else that runs `claude` on this computer: a second Harmonia, a candidate, your own
 // terminal. Only a process with a file here is ever stopped, and only while it's provably still the same one.
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setting } from "./env";
 import { DATA } from "./paths";
@@ -21,7 +21,9 @@ export function noteRun(pid: number, sessionId: string): () => void {
   leftovers(); // read before this one's file is there, or it would look like one of them
   try {
     mkdirSync(RUNS, { recursive: true });
-    writeFileSync(fileOf(pid), JSON.stringify({ data: DATA, server: process.pid, pid, started: Date.now(), sessionId } satisfies RunFile));
+    // Under its own name only once it's whole: half a note says nothing about whose run it is.
+    writeFileSync(`${fileOf(pid)}.tmp`, JSON.stringify({ data: DATA, server: process.pid, pid, started: Date.now(), sessionId } satisfies RunFile));
+    renameSync(`${fileOf(pid)}.tmp`, fileOf(pid));
   } catch (e) {
     console.error("[runs] noting a run failed:", e);
   }
@@ -49,7 +51,7 @@ function leftovers(): RunFile[] {
       if (r.data !== DATA || !Number.isInteger(r.pid) || r.pid <= 1 || name !== `${r.pid}.json` || !Number.isFinite(r.started) || typeof r.sessionId !== "string") continue;
       if (alive(r.pid)) left.push(r);
       else drop(r.pid);
-    } catch {} // cut short by a crash: it proves nothing, so nothing is done with it
+    } catch {} // damaged: it proves nothing, so nothing is done with it
   }
   return left;
 }
@@ -145,6 +147,9 @@ const noted = (pid: number): number | undefined => {
     return undefined;
   }
 };
+
+/** The processes this session waits for. */
+export const leftoverPids = (sessionId: string) => leftovers().flatMap((r) => (r.sessionId === sessionId ? [r.pid] : []));
 
 /** Might a run of an earlier server still work on this session? */
 export const hasLeftover = (sessionId: string) => !isWindows && leftovers().some((r) => r.sessionId === sessionId);

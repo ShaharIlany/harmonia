@@ -562,6 +562,7 @@ button.out-chat:hover { text-decoration: underline; }
 .out-who { flex: 1; color: var(--muted-foreground); }
 .out-what { margin-top: 2px; }
 .out-where { margin-top: 2px; color: var(--muted-foreground); white-space: pre-wrap; }
+.out-continue { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin-top: 6px; font-weight: 400; cursor: pointer; }
 .out-where summary { cursor: pointer; }
 .out-where details[open] summary { font-size: 0; }
 .out-where details[open] summary::after { content: "Show less"; font-size: 12.5px; }
