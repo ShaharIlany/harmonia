@@ -9,7 +9,7 @@
     people: {}, // lowercased name → { name, color, me }
     channels: [],
     current: null,
-    view: "channel", // "channel" | agent id
+    view: "channel", // "channel" | "standby" (no chat open) | a page: "setup", "slack", "usage" or an agent id
     msgs: {}, // channelId → Message[]
     activity: {}, // channelId → { agentId: status }
     unread: {},
@@ -282,7 +282,7 @@
     }
     return openChannel(c.id);
   }
-  $("menu").addEventListener("click", () => $("app").classList.toggle("nav-open"));
+  for (const id of ["menu", "standby-menu"]) $(id).addEventListener("click", () => $("app").classList.toggle("nav-open"));
 
   // ---------- Claude CLI sign-in ----------
   function renderCli() {
@@ -1156,7 +1156,7 @@
     $("app").classList.remove("transcript-open");
   }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && tx && !e.defaultPrevented && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) closeTranscript();
+    if (e.key === "Escape" && tx && !e.defaultPrevented && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) (e.preventDefault(), closeTranscript());
   });
 
   function setSessionsOpen(open, remember = true) {
@@ -1322,17 +1322,26 @@
     setAsksOpen(open);
     if (open) tidyAsks();
   });
+  // In a narrower window the side panel lies over the chat instead of beside it (style.css has the same width).
+  const panelOverlays = () => matchMedia("(max-width: 1100px)").matches;
   /** × on either panel, and Esc, close the side panel: Waiting on you doesn't fall back to Sessions. */
   function closePanels() {
     if (!$("asks").hidden) setAsksOpen(false);
     setSessionsOpen(false);
   }
-  // Esc closes the side panel, unless something nearer uses it (a menu, a dialog, a field, the composer's pop-up or reply).
+  // Esc cancels what's open, one thing a press, and with nothing left it closes the chat. A menu, a dialog and other
+  // fields keep their own Esc, and one that ends an IME composition (a held key) isn't a new press.
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.defaultPrevented || S.view !== "channel" || !menuEl.hidden || document.querySelector("dialog[open]")) return;
+    if (e.key !== "Escape" || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+    if (S.view !== "channel" || !menuEl.hidden || document.querySelector("dialog[open]")) return;
     if (e.target.closest("input, select, textarea, [contenteditable]") && e.target !== $("input")) return;
-    if ($("asks").hidden && $("app").classList.contains("sessions-closed")) return;
-    closePanels();
+    if (!pop.hidden) return (pop.hidden = true);
+    if (replyTo) return setReply(null);
+    if (tx) return closeTranscript();
+    // A panel docked beside the chat isn't something to cancel: Esc leaves it as you had it, unless you're in it.
+    const panel = !$("asks").hidden || !$("app").classList.contains("sessions-closed");
+    if (panel && (panelOverlays() || e.target.closest(".panel"))) return closePanels();
+    closeChannel();
   });
 
   async function sendAnswer(id) {
@@ -1398,8 +1407,7 @@
       return renderAsks();
     }
     if (d.askShow) {
-      // On a narrow screen the panel lies over the chat.
-      if (matchMedia("(max-width: 1100px)").matches) setAsksOpen(false);
+      if (panelOverlays()) setAsksOpen(false);
       return gotoMessage(d.askShow);
     }
     const id = d.askDone || d.askReopen;
@@ -1430,10 +1438,11 @@
     if (view !== "channel") closeTranscript();
     S.view = view;
     $("channel-view").hidden = view !== "channel";
-    $("agent-view").hidden = view === "channel" || view === "slack" || view === "usage" || view === "setup";
+    $("agent-view").hidden = ["channel", "standby", "slack", "usage", "setup"].includes(view);
     $("slack-view").hidden = view !== "slack";
     $("usage-view").hidden = view !== "usage";
     $("setup-view").hidden = view !== "setup";
+    $("standby-view").hidden = view !== "standby";
     $("setup-link").setAttribute("aria-current", view === "setup" ? "page" : "false");
     $("app").classList.remove("nav-open");
     renderSidebar();
@@ -1449,6 +1458,7 @@
     S.unread[id] = 0;
     saveUnread();
     store.set("harmonia:channel", id);
+    store.set("harmonia:standby", "");
     showView("channel");
     const c = currentChannel();
     $("input").placeholder = `Message ${chLabel(c)}`;
@@ -1466,6 +1476,18 @@
     autosize();
     $("input").focus();
     if (switched) input.scrollTop = input.scrollHeight; // the caret is at the end of a restored draft
+  }
+
+  /**
+   * No chat open, so none counts as being read. The one you left stays S.current: its unsent text is still in the box
+   * when you open it again, and a reload stays on standby.
+   */
+  function closeChannel() {
+    store.set("harmonia:standby", "1");
+    showView("standby");
+    document.activeElement?.blur();
+    // In a narrow window the chat list is what "no chat" looks like.
+    $("app").classList.toggle("nav-open", matchMedia("(max-width: 760px)").matches);
   }
 
   // ---------- ClickUp task ----------
@@ -2102,14 +2124,15 @@
 
   function onEvent(e) {
     if (e.type === "message") {
-      (S.msgs[e.channelId] ||= []);
-      if (S.msgs[e.channelId].some((m) => m.id === e.message.id)) return;
-      S.msgs[e.channelId].push(e.message);
       const m = e.message;
+      // A chat that isn't loaded yet stays so: openChannel fetches the whole of it.
+      const list = S.msgs[e.channelId];
+      if (list?.some((x) => x.id === m.id)) return;
+      list?.push(m);
       if (m.kind !== "status") S.previews[e.channelId] = m;
       const here = e.channelId === S.current && S.view === "channel";
       if (here) {
-        appendMessage(m);
+        if (list) appendMessage(m);
         renderSessions();
         renderAsks();
         if (m.kind === "permission" && m.meta.permission.jobId) refreshJobCards(e.channelId, m.meta.permission.jobId); // its "Show the request" link
@@ -2257,7 +2280,9 @@
     setAsksOpen(store.get("harmonia:asks") === "1", false);
     const saved = store.get("harmonia:channel");
     const live = S.channels.filter((c) => c.status !== "archived");
-    await openChannel(S.channels.some((c) => c.id === saved) ? saved : (live[0] || S.channels[0]).id);
+    const last = S.channels.some((c) => c.id === saved) ? saved : (live[0] || S.channels[0]).id;
+    if (store.get("harmonia:standby")) (S.current = last), closeChannel();
+    else await openChannel(last);
     refreshCli();
     // Something Harmonia needs is missing: open the page that says what.
     api("/api/setup").then((r) => r.checks.some((c) => !c.ok && !c.info) && openSetup()).catch(() => {});

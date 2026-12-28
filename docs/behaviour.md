@@ -272,6 +272,15 @@ Jobs and memories stay.
   per browser. A muted channel still notifies you when a teammate needs your OK.
   A message's hover buttons (react, reply, feedback, ⋯) sit beside it, never over
   its text. Esc or × closes the side panel (Sessions or Waiting on you).
+- **No chat open:** Esc first cancels what's open, one thing a press (the @
+  picker, a menu or dialog, a reply, the transcript, the side panel). A side
+  panel docked beside the chat is left as it is, unless the focus is in it: only
+  one lying over the chat, in a narrower window, is closed first. With
+  nothing left it closes the chat and shows a standby page, or the chat list in a
+  narrow window. No chat counts as being read there, so new messages show as
+  unread and notify, also in the one you closed. Its unsent text and files are
+  there when you open it again. A reload stays on standby (the unsent ones go, as
+  with any reload).
   A job card's footer says its state: "Done 09:41", "Failed …", "Stopped …", or
   "Waiting for your OK since …" with a link to the request; a teammate's words
   show above the cards its turn started.

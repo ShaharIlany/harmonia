@@ -1,0 +1,132 @@
+// Esc in the message box closes the chat, in a real browser (Chrome over its debugging protocol), against the stub server.
+// A closed chat must stop counting as read. Skipped where there is no Chrome.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const ROOT = join(import.meta.dir, "..");
+const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const has = existsSync(CHROME);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const port = () => {
+  const s = Bun.serve({ port: 0, fetch: () => new Response("") });
+  const p = s.port!;
+  s.stop(true);
+  return p;
+};
+let tmp = "";
+let base = "";
+let debug = 0;
+let server: ReturnType<typeof Bun.spawn> | undefined;
+let chrome: ReturnType<typeof Bun.spawn> | undefined;
+const headers = () => ({ Origin: base, "content-type": "application/json" });
+
+beforeAll(async () => {
+  if (!has) return;
+  tmp = mkdtempSync(join(tmpdir(), "harmonia-standby-"));
+  mkdirSync(join(tmp, "data"));
+  const agents = join(tmp, "home", ".claude", "agents");
+  mkdirSync(agents, { recursive: true });
+  for (const f of readdirSync(join(ROOT, "agents"))) writeFileSync(join(agents, f), readFileSync(join(ROOT, "agents", f), "utf8").split("\r\n").join("\n"));
+  const p = port();
+  debug = port();
+  base = `http://127.0.0.1:${p}`;
+  server = Bun.spawn([process.execPath, "server.ts"], { cwd: ROOT, stdout: "ignore", stderr: "ignore", env: { ...process.env, PORT: String(p), HARMONIA_STUB: "1", HARMONIA_USER: "Alex", HARMONIA_DATA: join(tmp, "data"), HOME: join(tmp, "home"), USERPROFILE: join(tmp, "home") } });
+  chrome = Bun.spawn([CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${debug}`, `--user-data-dir=${join(tmp, "profile")}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
+  for (let i = 0; i < 80; i++) {
+    try {
+      if ((await fetch(`${base}/`)).ok && (await fetch(`http://127.0.0.1:${debug}/json`)).ok) return;
+    } catch {}
+    await sleep(250);
+  }
+  throw new Error("server or Chrome didn't come up");
+}, 40_000);
+afterAll(() => {
+  server?.kill();
+  chrome?.kill();
+  if (tmp) rmSync(tmp, { recursive: true, force: true });
+});
+
+async function open(url: string) {
+  const t: any = await (await fetch(`http://127.0.0.1:${debug}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
+  const ws = new WebSocket(t.webSocketDebuggerUrl);
+  await new Promise((r) => (ws.onopen = r as any));
+  let id = 0;
+  const pend = new Map<number, (v: any) => void>();
+  ws.onmessage = (m) => {
+    const d = JSON.parse(String(m.data));
+    pend.get(d.id)?.(d);
+  };
+  const send = (method: string, params: any) => new Promise<any>((res) => { const n = ++id; pend.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
+  const ev = async (expression: string) => {
+    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 300));
+    return r.result?.result?.value;
+  };
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  return { ev, send, close: () => ws.close() };
+}
+
+const post = (ch: string, text: string) => fetch(`${base}/api/channels/${ch}/messages`, { method: "POST", headers: headers(), body: JSON.stringify({ text }) });
+
+test.skipIf(!has)("Esc closes the chat: its new messages are unread, the draft stays, and a reload stays closed", async () => {
+  const page = await open(`${base}/`);
+  const until = async (expression: string) => {
+    for (let i = 0; i < 160 && !(await page.ev(expression)); i++) await sleep(250);
+    expect(await page.ev(expression), expression).toBeTruthy();
+  };
+  const esc = async () => {
+    for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  };
+  await until(`window.TeamApp?.S.current`);
+  const ch = (await page.ev(`TeamApp.S.current`)) as string;
+  // The setup page may open over the chat, late (a temp HOME has no Claude login): go back to the chat until it stays.
+  for (let i = 0, ok = 0; i < 60 && ok < 8; i++) {
+    if ((await page.ev(`TeamApp.S.view`)) === "channel") ok++;
+    else (ok = 0, await page.ev(`TeamApp.openChannel(${JSON.stringify(ch)})`));
+    await sleep(250);
+  }
+  await page.ev(`(() => { const i = document.getElementById('input'); i.value = 'half a thought'; i.focus(); })()`);
+  // The panel docked beside the chat at this width isn't in the way, and is still there when the chat is reopened.
+  const docked = `!document.getElementById('app').classList.contains('sessions-closed')`;
+  const shown = `document.getElementById('sessions').getClientRects().length > 0`;
+  expect(await page.ev(shown)).toBe(true);
+  await esc();
+  expect(await page.ev(`TeamApp.S.view`)).toBe("standby");
+  expect(await page.ev(shown)).toBe(false);
+  await page.ev(`TeamApp.openChannel(${JSON.stringify(ch)})`);
+  expect(await page.ev(shown)).toBe(true);
+  // From inside it, and when it lies over the chat in a narrower window, Esc closes the panel first.
+  for (const [width, from] of [[1280, `#sessions button`], [900, `#input`]] as const) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.ev(`(() => { if (!(${docked})) document.getElementById('toggle-sessions').click(); document.querySelector('${from}').focus(); })()`);
+    await esc();
+    expect(await page.ev(`TeamApp.S.view`)).toBe("channel");
+    expect(await page.ev(docked)).toBe(false);
+  }
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await page.ev(`document.getElementById('input').focus()`);
+  await esc();
+  expect(await page.ev(`TeamApp.S.view`)).toBe("standby");
+
+  await post(ch, "Elliot, are you there?");
+  await until(`TeamApp.S.unread[${JSON.stringify(ch)}] > 0`);
+
+  await page.ev(`location.reload()`);
+  await sleep(500);
+  // Opening a chat would have cleared the flag. The setup page may open over standby, as over a chat (no Claude login here).
+  await until(`window.TeamApp?.S.current && TeamApp.S.view !== 'channel' && localStorage.getItem('harmonia:standby') === '1'`);
+  await post(ch, "Elliot, and now?");
+  await until(`TeamApp.S.unread[${JSON.stringify(ch)}] > 1`);
+  await page.ev(`TeamApp.openChannel(${JSON.stringify(ch)})`);
+  // Both messages and both replies, not only what arrived since the reload.
+  await until(`document.querySelectorAll('#messages .msg.out').length === 2 && !TeamApp.S.unread[${JSON.stringify(ch)}]`);
+
+  // Without a reload, the text in the box is still there.
+  await page.ev(`(() => { const i = document.getElementById('input'); i.value = 'half a thought'; i.focus(); })()`);
+  await esc();
+  await page.ev(`TeamApp.openChannel(${JSON.stringify(ch)})`);
+  expect(await page.ev(`document.getElementById('input').value`)).toBe("half a thought");
+  page.close();
+}, 90_000);
