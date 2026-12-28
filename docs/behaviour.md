@@ -286,6 +286,12 @@ Jobs and memories stay.
   job's brief. That works for files from Downloads or the Desktop, which the
   sandbox otherwise keeps them out of. Uploads that never went out are
   deleted the next time the server starts.
+- **Unsent messages:** what you've typed, the files and the message you're
+  replying to stay with their chat until you send them; another chat shows its
+  own. They're kept while the window is open, not over a reload.
+- **Home and End:** in a message box they go to the start and end of the line,
+  with Cmd or Ctrl to the start and end of the whole text, and Shift selects,
+  on a Mac too.
 - **Reply to a message:** hover a message → ↩ beside it, or Reply in its menu. The composer shows what
   you're answering (Esc cancels), and the posted message quotes it (click the
   quote to jump there). A reply to a teammate's message goes to that teammate
