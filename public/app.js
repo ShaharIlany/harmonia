@@ -539,6 +539,10 @@
   let replyTo = null; // { id, author, text } the composer is replying to
   function setReply(m) {
     replyTo = m ? { id: m.id, author: m.author, text: replyTextOf(m) } : null;
+    renderReply();
+    if (replyTo) input.focus();
+  }
+  function renderReply() {
     const bar = $("reply-bar");
     bar.hidden = !replyTo;
     if (!replyTo) return;
@@ -546,7 +550,6 @@
     bar.innerHTML = `${ic("reply", "sm")}<span class="rb-main"><span class="rb-label">Replying to <b>${esc(authorName(replyTo.author))}</b>${t ? ` <span class="rb-hint">· only ${esc(t.name)} is woken</span>` : ""}</span>
       <span class="rb-text" dir="${textDir(replyTo.text)}">${esc(snippet(replyTo.text))}</span></span>
       <button type="button" class="btn ghost icon sm rb-x" data-reply-cancel aria-label="Cancel the reply" title="Cancel (Esc)">${ic("x", "sm")}</button>`;
-    input.focus();
   }
   const replyTextOf = (m) =>
     m.kind === "permission" ? `asks to use ${m.meta.permission.tool}` : m.kind === "tools" ? `asks for ${m.meta.toolRequest.tools.map((x) => x.name).join(", ")}` : m.text || filesLabel(m.meta && m.meta.files);
@@ -1439,8 +1442,9 @@
 
   async function openChannel(id) {
     if (!(await canLeave())) return;
-    if (S.current !== id && replyTo) setReply(null);
     if (tx && tx.ch !== id) closeTranscript();
+    const switched = S.current !== id;
+    if (switched) switchDraft(id);
     S.current = id;
     S.unread[id] = 0;
     saveUnread();
@@ -1461,6 +1465,7 @@
     updateTitle();
     autosize();
     $("input").focus();
+    if (switched) input.scrollTop = input.scrollHeight; // the caret is at the end of a restored draft
   }
 
   // ---------- ClickUp task ----------
@@ -1791,6 +1796,45 @@
     }
   });
 
+  // What you haven't sent waits in its own chat, as the attached files do (pending, below).
+  const drafts = {}; // channel id → { text, reply }, for the chats you're not in
+
+  function showDraft(d) {
+    input.value = d.text;
+    replyTo = d.reply;
+    renderReply();
+  }
+
+  function switchDraft(id) {
+    if (S.current) drafts[S.current] = { text: input.value, reply: replyTo };
+    showDraft(drafts[id] || { text: "", reply: null });
+    input.selectionStart = input.selectionEnd = input.value.length;
+    pop.hidden = true;
+    popSel = 0;
+  }
+
+  // A message that didn't go out returns to the chat it was written in, unless something newer was written there.
+  function restoreDraft(chId, text, reply) {
+    const here = chId === S.current;
+    const now = here ? { text: input.value, reply: replyTo } : drafts[chId];
+    const back = { text: now.text || text, reply: now.reply || reply };
+    if (!here) return void (drafts[chId] = back);
+    showDraft(back);
+    autosize();
+  }
+
+  // On a Mac, Home and End only scroll. In a message box they go to the ends of the line as you see it, or with Cmd or
+  // Ctrl to the ends of the whole text, and Shift selects. "backward" and "forward" are logical, so Hebrew works too.
+  if (/Mac/.test(navigator.platform))
+    document.addEventListener("keydown", (e) => {
+      if ((e.key !== "Home" && e.key !== "End") || e.altKey || e.isComposing || e.keyCode === 229 || !e.target.matches("#input, .ask-input")) return;
+      e.preventDefault();
+      const all = e.metaKey || e.ctrlKey;
+      getSelection().modify(e.shiftKey ? "extend" : "move", e.key === "Home" ? "backward" : "forward", all ? "documentboundary" : "lineboundary");
+      if (all) e.target.scrollTop = e.key === "Home" ? 0 : e.target.scrollHeight; // moving the caret this way doesn't scroll to it
+      if (!pop.hidden) updatePop(); // the caret may have left the @word
+    });
+
   input.addEventListener("input", (e) => {
     composerLists.onInput(e, input);
     autosize();
@@ -1840,8 +1884,7 @@
       $("send").disabled = true;
       await Promise.all(files.map((a) => a.upload));
       if (files.some((a) => a.status === "failed")) {
-        if (!input.value) input.value = text;
-        autosize();
+        restoreDraft(chId, text, re);
         return toast("A file didn't upload. Click it to try again, or take it off.");
       }
     }
@@ -1854,9 +1897,8 @@
       await api(`/api/channels/${chId}/messages`, { text, ...(re && { replyTo: re.id }), ...(ready.length && { files: ready.map((a) => a.id) }) });
       ready.forEach(forget);
     } catch (err) {
-      if (re) setReply(S.msgs[chId]?.find((x) => x.id === re.id) || null);
-      if (!input.value) input.value = text;
       pending[chId] = [...ready, ...pendingOf(chId)];
+      restoreDraft(chId, text, re);
       renderAttachBar();
       toast(err.message);
     }
