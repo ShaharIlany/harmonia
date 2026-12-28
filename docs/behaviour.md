@@ -236,7 +236,9 @@ Jobs and memories stay.
   that's being written gets to finish, and messages and reports a teammate
   hadn't got to wait, also one Mozart was still choosing someone for. A job
   that had already answered, and was only held open by something it left
-  running, is closed and counts as done. A bar over every chat counts them ("Heading out: 3 of 5
+  running, is closed and counts as done. If that was a command with a `timeout`
+  of its own (tests, a build), the job would have gone on when it ended, so it
+  counts as stopped and goes on later. A bar over every chat counts them ("Heading out: 3 of 5
   stopped, 2 still saving") and turns green when it's safe to close. After 5
   minutes whoever is left is stopped, with the last known step in the list.
   Click the bar for the list: chat, teammate, what stopped, where it was, or
@@ -257,6 +259,10 @@ Jobs and memories stay.
     halfway, or in the first 10 seconds after, what was still going comes back in
     the list. An archived chat, or a chat or teammate that's gone, is left out,
     and the list says so.
+  - If Harmonia was killed, the `claude` runs it left behind on these sessions
+    are stopped at the next start: only processes it noted itself (`claude-runs/` in
+    the data folder) whose start time still matches. One it can't be sure of is
+    left alone, and its job or teammate waits until that run is gone.
   - **Send the list to …** resumes nothing: the teammate you pick gets the list
     in your DM with it, and is the pick next time (Emily at first). The list is
     cleared only once that message is saved.

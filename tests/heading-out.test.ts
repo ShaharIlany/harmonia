@@ -1,6 +1,5 @@
 // "Heading out" (heading-out.ts, Team.headOut): everything stops and waits in a list, nothing starts while it's on, and
 // it goes on, or goes to one teammate, only when you say so. Stub runs only (no `claude`).
-import { runsOn, stopRunsOn } from "../platform";
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -883,24 +882,107 @@ test("the list says what a job still needs your OK for, as you answer its cards"
   expect(where()).not.toContain("Needs your OK");
 });
 
-test("runs a killed server left behind are found by their session, and nothing else is", () => {
-  const ps = [
-    "  11 /bin/claude -p --agent leo --output-format stream-json --verbose --resume aaa --allowedTools Read",
-    "  12 /bin/claude -p --output-format stream-json --session-id bbb",
-    "  13 /bin/claude --resume aaa", // the session, opened in a terminal
-    "  14 /bin/claude -p --output-format stream-json --resume ccc",
-  ].join("\n");
-  expect(runsOn(ps, ["aaa", "bbb"])).toEqual([11, 12]);
-  expect(runsOn(ps, [])).toEqual([]);
-});
+test("a job that has answered but waits for its tests is stopped, not done, and goes on when you're back", async () => {
+  const t = team();
+  t.closeWithin = 200;
+  const ch = createChannel("out-waits", tmp);
+  t.startJob(ch, "elliot", { title: "Tests", brief: "stub-wait" });
+  const job = ch.jobs[0];
+  await until(() => t.answered.has(job));
+  t.headOut();
+  expect(t.headingOut().items).toMatchObject([{ jobId: "j1", state: "saving" }]);
+  await until(() => saved(t) && idle(t));
+  expect(file().items).toMatchObject([{ state: "paused", where: "(stub) The tests are running. I'll report when they're done." }]);
+  expect(job.status).toBe("stopped");
+  const session = job.sessionId;
+  t.resumeStopped();
+  expect(job.status as string).toBe("running");
+  expect(job.sessionId).toBe(session);
+  await until(() => idle(t) || t.answered.has(job));
+  t.stopJob?.(ch, job);
+  for (const run of t.jobRuns.values()) run.stop();
+  await until(() => idle(t));
+}, 40_000);
 
-test.skipIf(process.platform === "win32")("a run left behind is gone before its session is used again", async () => {
-  const left = Bun.spawn(["sleep", "60"]);
-  // A made-up listing: some sandboxes refuse `ps`.
-  const ps = () => `${left.pid} claude -p --output-format stream-json --resume aaa\n`;
-  stopRunsOn(["bbb"], ps);
-  expect(left.killed || left.exitCode !== null).toBe(false);
-  stopRunsOn(["aaa"], ps);
-  await left.exited;
-  expect(left.signalCode).toBe("SIGTERM");
-});
+test("the same job, with the time up or the app closed before it has stopped, goes on too", async () => {
+  for (const how of ["time", "closed"]) {
+    const t = team();
+    t.closeWithin = 60_000;
+    const ch = createChannel(`out-waits-${how}`, tmp);
+    t.startJob(ch, "elliot", { title: "Tests", brief: "stub-wait" });
+    const job = ch.jobs[0];
+    await until(() => t.answered.has(job));
+    t.headOut();
+    if (how === "time") {
+      t.cutSaving();
+      await until(() => idle(t));
+      expect(job.status).toBe("stopped");
+      expect(file().items).toMatchObject([{ state: "paused" }]);
+    } else {
+      await t.quit();
+      expect(file().items).toMatchObject([{ state: "cut" }]);
+      job.status = "stopped"; // as store.ts reads it at the next start
+    }
+    const next = team();
+    next.resumeAfterRestart();
+    next.resumeStopped();
+    expect(next.jobRuns.has(`${ch.id}:${job.id}`)).toBe(true);
+    for (const run of next.jobRuns.values()) run.stop();
+    await until(() => idle(next));
+  }
+}, 60_000);
+
+/** The folder a channel's messages are written to, unwritable for as long as `body` runs. */
+const diskFull = (id: string, body: () => void) => {
+  const f = join(DATA, "messages", `${id}.json`);
+  rmSync(f, { force: true });
+  mkdirSync(f, { recursive: true });
+  writeFileSync(join(f, "x"), "");
+  try {
+    body();
+  } finally {
+    rmSync(f, { recursive: true, force: true });
+  }
+};
+
+for (const then of ["the app restarts", "you press it again"])
+  test(`the list couldn't be sent, a message comes in, and ${then}: the message is in the list that's sent`, async () => {
+    const t = team();
+    const ch = createChannel("out-late", tmp);
+    const { item } = stoppedJob(ch, 1);
+    t.headOut();
+    t.out.items.push(item);
+    const { since } = t.out;
+    const dm = dmFor(t, "leo");
+    diskFull(dm.id, () => expect(t.sendStopped(dm)).toContain("Couldn't save"));
+    const late = t.post(ch, { author: "user", text: "and the late one" });
+    t.parkMessage(ch, late, {});
+    t.saveOut();
+    saveMessages(dm.id);
+    const events: any[] = [];
+    const next = then === "the app restarts" ? team() : t;
+    next.emit = (e: any) => events.push(e);
+    if (next === t) expect(t.sendStopped(dm)).toBeUndefined();
+    else next.resumeAfterRestart();
+    const lists = messages.get(dm.id)!.filter((m) => m.meta?.headingOut === since);
+    expect(lists).toHaveLength(1);
+    expect(lists[0].text).toContain("Part 1");
+    expect(lists[0].text).toContain("and the late one");
+    expect(events).toContainEqual({ type: "update", channelId: dm.id, message: lists[0] });
+    expect(next.headingOut().on).toBe(false);
+    await until(() => idle(next));
+  }, 30_000);
+
+test("two quit signals, or one after an update's restart, list a reply once", async () => {
+  for (const first of ["quit", "closeForRestart"]) {
+    const t = team();
+    const ch = createChannel(`out-signals-${first}`, tmp);
+    t.headOut();
+    t.userMessage(ch, "@Leo hello");
+    await until(() => t.busy.has("leo"));
+    t[first]();
+    await Promise.all([t.quit(), t.quit()]);
+    expect(file().items).toMatchObject([{ kind: "reply", agentId: "leo" }]);
+    clean();
+  }
+}, 30_000);

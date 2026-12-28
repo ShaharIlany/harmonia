@@ -41,7 +41,7 @@ import {
   type JobMessage,
   type SlackRef,
 } from "./store";
-import { stopRunsOn } from "./platform";
+import { endLeftovers } from "./runs";
 
 const STUB = !!setting("STUB");
 
@@ -630,10 +630,16 @@ export class Team {
    * stopped first, and gets a moment to exit: a run that outlived the server could still be writing to its session when
    * "Resume everything" continues it.
    */
-  async quit() {
-    if (!this.out.on && !this.out.going?.length) return;
-    if (this.out.on) this.closeForRestart();
-    else {
+  quit(): Promise<void> {
+    if (!this.out.on && !this.out.going?.length) return Promise.resolve();
+    return (this.quitting ??= this.stopForQuit()); // two signals are still one quit
+  }
+  private quitting?: Promise<void>;
+
+  private async stopForQuit() {
+    // An update's restart may have closed everything already.
+    if (!this.closing && this.out.on) this.closeForRestart();
+    else if (!this.closing) {
       this.closing = true; // they're still on disk, and in the list at the next start
       for (const run of [...this.busy.values(), ...this.jobRuns.values()]) run.stop();
     }
@@ -646,9 +652,9 @@ export class Team {
     // Heading out is still on: nothing resumes until you say so, whatever restarted the app.
     if (this.out.on) {
       rmSync(RESUME_FILE, { force: true });
-      // A server that was killed doesn't take its runs with it.
+      // A server that was killed doesn't take its runs with it. One that can't be stopped holds up its own session only (runAgent).
       const sessions = this.out.items.map((i) => (i.kind === "job" ? channels.get(i.channelId)?.jobs.find((j) => j.id === i.jobId)?.sessionId : agentSessions[i.agentId]?.sessionId));
-      stopRunsOn(sessions.filter((id) => id !== undefined));
+      void endLeftovers(sessions.filter((id) => id !== undefined)).catch((e) => console.error("Looking for runs left behind failed:", e));
       for (const item of this.out.items) {
         const ch = channels.get(item.channelId);
         // Its teammate had been woken for it, and never answered.
@@ -656,9 +662,10 @@ export class Team {
         delete item.again;
       }
       this.cutSaving();
-      // The app died between sending the list and clearing it: the message is there, so it was sent.
+      // The app died between sending the list and clearing it: the message is there, so it was sent. What came in after it is added.
       const dm = [...channels.values()].find((c) => c.dm && messages.get(c.id)?.some((m) => m.meta?.headingOut !== undefined && m.meta.headingOut === this.out.since));
-      return dm && this.passOn(dm);
+      if (dm) this.sendStopped(dm);
+      return;
     }
     if (!existsSync(RESUME_FILE)) return;
     let r: Resume;
@@ -831,9 +838,10 @@ export class Team {
     this.emitSessions();
   }
 
-  /** The job has answered and has nothing left to do: only something it left running keeps it open. */
+  /** The job has answered and has nothing left to do: only something it left running keeps it open, and that won't wake it. */
   private isOver(job: Job) {
-    return this.answered.has(job) && (!this.outJobs.get(job)?.read || savedReport(job.lastText ?? "").finished);
+    const answer = this.answered.get(job);
+    return !!answer && (this.outJobs.get(job)?.read ? savedReport(job.lastText ?? "").finished : !answer.goesOn);
   }
 
   /** Stops a job that has answered, and so only waits on what it left running. Not right after its answer: it's still saving its session. */
@@ -1071,8 +1079,15 @@ export class Team {
     this.cutSaving(); // whoever is still saving stops now, so the list is complete
     const items = this.out.items.filter(isOpen);
     if (items.length) {
-      // There already, if it couldn't be saved the first time.
-      if (!messages.get(dm.id)?.some((m) => m.meta?.headingOut === this.out.since)) this.post(dm, { author: "system", text: listMessage(items), meta: { headingOut: this.out.since } });
+      // There already, if it couldn't be saved the first time. More may have stopped since.
+      const text = listMessage(items);
+      const sent = messages.get(dm.id)?.find((m) => m.meta?.headingOut === this.out.since);
+      if (!sent) this.post(dm, { author: "system", text, meta: { headingOut: this.out.since } });
+      else if (sent.text !== text) {
+        sent.text = text;
+        saveMessages(dm.id);
+        this.emit({ type: "update", channelId: dm.id, message: sent });
+      }
       if (!saveNow()) return "Couldn't save the message with the list, so nothing was cleared. Is the disk full?";
     }
     this.passOn(dm);
@@ -1837,8 +1852,8 @@ export class Team {
         markRead((job.messages ?? []).filter((m) => m.id === id));
       },
       onPromptRead: () => markRead(carried),
-      onAnswered: (leftRunning, closesAt) => {
-        if (leftRunning) this.answered.set(job, { at: Date.now(), closesAt: closesAt ?? Date.now(), leftRunning });
+      onAnswered: (leftRunning, closesAt, goesOn) => {
+        if (leftRunning) this.answered.set(job, { at: Date.now(), closesAt: closesAt ?? Date.now(), leftRunning, goesOn });
         else this.answered.delete(job);
         job.activity = leftRunning ? `done; ${leftRunning.length ? `still running: ${leftRunning.join(", ")}` : "closing"}` : "back at work";
         this.emitJob(ch, job);
@@ -1861,6 +1876,7 @@ export class Team {
         clearInterval(ticker);
         if (this.closing) return; // cut off by an update: the next build resumes it
         this.jobRuns.delete(key);
+        const waited = !!this.answered.get(job)?.goesOn;
         this.answered.delete(job);
         const stopped = this.stopping.delete(key);
         const out = this.outJobs.get(job);
@@ -1881,7 +1897,7 @@ export class Team {
         const wakeFailed = !!cut && !stopped && !cut.prompt && !cut.messages.length && !!r.text;
         const failed = r.isError || (!!cut && !wakeFailed);
         // It stopped because you're heading out, and there's more to do. Not one that ended or failed by itself, or that you stopped.
-        if (out && !stopped && (cutShort || neverSaved || more.length || (out.read && !saved.finished && !failed))) {
+        if (out && !stopped && (cutShort || neverSaved || more.length || (!failed && (out.read ? !saved.finished : waited)))) {
           const allow = [...(out.item.allow ?? []), ...more];
           delete job.allowedMeanwhile;
           const step = this.lastStep(job);
@@ -1980,7 +1996,7 @@ export class Team {
   private jobLogs = new Map<Job, string[]>();
   private summarizing = new Set<Job>();
   /** Running jobs that have answered and stay open only for background tasks they left running. */
-  private answered = new Map<Job, { at: number; closesAt: number; leftRunning: string[]; noted?: boolean }>();
+  private answered = new Map<Job, { at: number; closesAt: number; leftRunning: string[]; goesOn?: boolean; noted?: boolean }>();
 
   private logStep(job: Job, step: string) {
     const log = this.jobLogs.get(job) ?? [];

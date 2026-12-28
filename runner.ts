@@ -9,6 +9,7 @@ import { setting } from "./env";
 import { guarded, PROTECTED_NOTE } from "./sandbox";
 import { recordResult, runCost, type RunKind, type RunRecord } from "./usage";
 import { stopProcessTree } from "./platform";
+import { endLeftovers, hasLeftover, noteRun } from "./runs";
 
 // Stopping a run and what it started is platform work, so it lives in platform.ts.
 export const stopTree = stopProcessTree;
@@ -54,9 +55,9 @@ export type RunOptions = {
   /**
    * It gave its answer, and these background tasks it started are still running (claude -p doesn't exit until they
    * end); Harmonia closes it at closesAt if they still are. Called again with undefined if one of them wakes it for
-   * another turn.
+   * another turn. `goesOn`: one of them has a timeout, so it ends by itself (tests, a build) and the run then goes on.
    */
-  onAnswered?: (leftRunning: string[] | undefined, closesAt?: number) => void;
+  onAnswered?: (leftRunning: string[] | undefined, closesAt?: number, goesOn?: boolean) => void;
   /**
    * Keeps stdin open until the run's answer, so Run.send can add messages while it works; called with a message's id
    * when the session has read it. Without this, the prompt is all the run ever gets.
@@ -261,7 +262,26 @@ export function defaultCompactWindow(kind: keyof typeof COMPACT_WINDOW): string 
 
 export function runAgent(o: RunOptions): Run {
   if (setting("STUB")) return stubRun(o);
+  return o.resume && hasLeftover(o.sessionId) ? afterLeftovers(o) : startRun(o);
+}
 
+/** A run whose session a killed server may still have at work: it starts once that one is certainly gone. */
+function afterLeftovers(o: RunOptions): Run {
+  let run: Run | undefined;
+  let stopped = false;
+  const done = (async (): Promise<RunResult> => {
+    for (let first = true; !stopped && !(await endLeftovers([o.sessionId])); first = false) {
+      if (first) o.onActivity("waiting: its run from before Harmonia closed may still be going");
+      await Bun.sleep(2000);
+    }
+    if (stopped) return { text: "Stopped before it started.", sessionId: o.sessionId, isError: true, denials: [] };
+    run = startRun(o);
+    return run.done;
+  })();
+  return { done, send: (id, text) => run?.send(id, text) ?? false, stop: () => ((stopped = true), run?.stop()) };
+}
+
+function startRun(o: RunOptions): Run {
   const sessionId = o.sessionId;
   // A chat turn runs as an inline agent: the chat prompt, and the teammate's own tools (minus file edits) plus the
   // job tools. The definition is the same every turn, so the cached prefix holds.
@@ -308,6 +328,7 @@ export function runAgent(o: RunOptions): Run {
     stdout: "pipe",
     stderr: "pipe",
   });
+  void proc.exited.then(noteRun(proc.pid, sessionId));
   const stdin = typeof proc.stdin === "object" ? proc.stdin : undefined;
   const unread = new Set<string>(); // messages sent and not read yet
   let open = !!stdin;
@@ -449,7 +470,7 @@ export function runAgent(o: RunOptions): Run {
             closedAfter = wait;
             stopTree(proc);
           }, wait);
-          if (!unread.size) o.onAnswered?.(running, Date.now() + wait);
+          if (!unread.size) o.onAnswered?.(running, Date.now() + wait, tasks.some((t) => stopsAt.has(t.id)));
         }
       }
     }
@@ -565,11 +586,13 @@ function stubRun(o: RunOptions): Run {
     if (!o.chat && /stub-fail/.test(o.prompt)) return { ...base, isError: true, text: "(stub) The connection dropped.", denials: [] };
     if (saved && /stub-report-heading/.test(o.prompt)) return { ...base, text: "PAUSED\nOne step left.\n\n## FINISHED\nThe first step.", denials: [] };
     if (saved) return { ...base, text: "PAUSED\n(stub) Done: read the README and the log. Left: the change itself. Nothing is half done.", denials: refused };
-    // "stub-open": the job has answered, and a dev server it started keeps it open until it's stopped.
-    if (!o.chat && /stub-open/.test(o.prompt)) {
-      const text = "(stub) All done, and the server is up.";
+    // "stub-open": the job has answered, and a dev server it started keeps it open until it's stopped. "stub-wait": what
+    // it started are tests, and it goes on once they end.
+    const waits = /stub-wait/.test(o.prompt);
+    if (!o.chat && (waits || /stub-open/.test(o.prompt))) {
+      const text = waits ? "(stub) The tests are running. I'll report when they're done." : "(stub) All done, and the server is up.";
       o.onText?.(text);
-      o.onAnswered?.(["bun dev"], Date.now() + LINGER_MS);
+      o.onAnswered?.([waits ? "bun test" : "bun dev"], Date.now() + LINGER_MS, waits);
       while (!stopped) await Bun.sleep(50);
       return { ...base, text, answered: true, denials: [] };
     }

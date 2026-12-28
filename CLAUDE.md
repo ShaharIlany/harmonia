@@ -9,7 +9,7 @@ Harmonia is a local group chat where six Claude Code "teammates" (Dali, Leo, Ell
 - `team.ts` the core. Sections, by banner: From the user (routing, `coordinate`) · Restarting for an update · Heading out · Chat turns (`wake`, `next`, `start`, `afterReply`) · Jobs (`startJob`, `runJob`, `postJobStatus`). `chatPrompt` and `jobPrompt` build the prompts from the `*-rules.md` files.
 - `heading-out.ts` the "Heading out" list (`heading-out.json`) and its prompts; the logic is in `team.ts` under that banner.
 - `mozart.ts` per-channel coordinator (Haiku, no tools) and the fallback rules when it fails. `roster.ts` loads `team.json`, @mention parsing.
-- `runner.ts` runs `claude -p`, tool lists, usage, and the stub (`stubRun`). `job-tools.ts` the stdio MCP server for chat sessions. `tool-catalog.ts` tools a teammate can request.
+- `runner.ts` runs `claude -p`, tool lists, usage, and the stub (`stubRun`). `runs.ts` notes each run in the data folder and stops the ones a killed server left behind. `job-tools.ts` the stdio MCP server for chat sessions. `tool-catalog.ts` tools a teammate can request.
 - `store.ts` channels, messages, jobs and sessions as JSON in the data folder. `attachments.ts` files on messages. `projects.ts` Claude projects for a channel's folder.
 - `agents.ts` reads and writes `~/.claude/agents/<id>.md` and `~/.claude/agent-memory/<id>/`.
 - `paths.ts` data folder, `settings.json`, embedded-file detection. `env.ts` reads `HARMONIA_*` (or the old `TEAM_CHAT_*`).
