@@ -85,6 +85,7 @@
             </div>
             <span class="hint">Low suits chat. Raise it if ${esc(a.name)}'s briefs or summaries feel thin.</span>
           </div>
+          ${compactField("chatCompact", "Chat compact limit", a.chatCompact, S.compactDefaults.chat)}
         </section>
 
         <section class="card">
@@ -102,6 +103,7 @@
             </div>
             <span class="hint" id="effort-hint">${EFFORT_INFO[a.effort] || ""}</span>
           </div>
+          ${compactField("jobCompact", "Job compact limit", a.jobCompact, S.compactDefaults.job)}
           <label class="field">Instructions
             <textarea name="instructions" class="mono" rows="16" dir="auto" spellcheck="false">${esc(a.instructions)}</textarea>
             <span class="hint">The persona and rules ${esc(a.name)} follows in every session. Saved to the agent file.</span>
@@ -132,6 +134,17 @@
   function choice(name, value, current, [title, sub]) {
     return `<label class="choice"><input type="radio" name="${name}" value="${value}" ${value === current ? "checked" : ""}>
       <span class="choice-body"><b>${esc(title)}</b><span>${esc(sub)}</span></span></label>`;
+  }
+
+  function compactField(name, label, current, fallback) {
+    const text = (v) => (v.toLowerCase() === "off" ? "Off" : v);
+    return `<div class="field">
+      <span class="label">Compact limit</span>
+      <div class="seg" role="radiogroup" aria-label="${label}">${["", ...S.compactChoices].map((v) => `
+        <label class="seg-opt"><input type="radio" name="${name}" value="${v}" ${v === current ? "checked" : ""}><span>${v ? text(v) : `Default (${esc(text(fallback))})`}</span></label>`).join("")}
+      </div>
+      <span class="hint">The conversation is summarized as it nears this size. A higher limit remembers more, but every step costs more. Off uses the model's whole window.</span>
+    </div>`;
   }
 
   function memoriesHtml(a) {
@@ -218,6 +231,8 @@
       color: String(f.get("color")),
       chatModel: String(f.get("chatModel")),
       chatEffort: String(f.get("chatEffort")),
+      chatCompact: String(f.get("chatCompact")),
+      jobCompact: String(f.get("jobCompact")),
       model: String(f.get("model")),
       effort: String(f.get("effort")),
       instructions: String(f.get("instructions")),
@@ -226,6 +241,7 @@
   const original = () => ({
     name: agent.name, role: agent.role, routing: agent.routing || "", avatar: agent.avatar, color: agent.color,
     chatModel: agent.chatModel, chatEffort: agent.chatEffort,
+    chatCompact: agent.chatCompact, jobCompact: agent.jobCompact,
     model: agent.model, effort: agent.effort, instructions: agent.instructions,
   });
   function changed() {

@@ -113,6 +113,14 @@ meanwhile. `HARMONIA_CHAT_COMPACT_WINDOW` and `HARMONIA_JOB_COMPACT_WINDOW`
 change them (`150k`, `300000`; Claude Code's smallest is 100k), and `off`
 leaves the model's own window.
 
+Each teammate can have its own limit, one for chat and one for jobs, on its page:
+100k, 150k, 200k, 300k, 400k, 600k or Off (the model's whole window). A higher
+limit remembers more, but every step costs more. It beats the variables above
+and an inherited `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, and applies from the
+teammate's next turn or job; a continued job uses the current value. Claude Code
+never goes past the model's own window, so a limit above it does no harm.
+Default leaves things as described above.
+
 **Plan usage.** The top of the sidebar shows your Claude plan's 5-hour and
 weekly usage, with when each resets. Every CLI run reports them (the
 `rate_limit_event` in its stream). When nothing has reported them for 5 minutes

@@ -19,6 +19,8 @@
     sessions: [], // the six chat sessions: { agentId, sessionId, busyIn, activity, queue, turns, cost, context, cacheRead, inputTotal }
     chatModels: {},
     chatEfforts: [],
+    compactChoices: [],
+    compactDefaults: {},
     previews: {}, // channelId → its latest message (the chat list's second line)
     filter: "", // the chat list's search box
   };
@@ -2172,6 +2174,8 @@
     window.PlanUsage.render();
     S.chatModels = st.chatModels;
     S.chatEfforts = st.chatEfforts;
+    S.compactChoices = st.compactChoices;
+    S.compactDefaults = st.compactDefaults;
     S.channels = st.channels;
     S.previews = st.previews || {};
     S.defaultCwd = st.defaultCwd;

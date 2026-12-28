@@ -874,6 +874,7 @@ export class Team {
       title: chatTitle(agentId),
       allowedTools: [],
       systemPrompt: chatPrompt(agentId),
+      compact: t.chatCompact,
       // Nothing handles a chat turn's denials (only jobs show Allow / Deny cards), so a blocked tool would just fail. The
       // chat side has no file-edit tools, and its quick lookups must not stop for cards: it stays on bypass, sandbox or
       // not, as long as it has its restricted tool list. With every tool (no list) and no sandbox, the channel's mode rules.
@@ -1293,6 +1294,7 @@ export class Team {
       allowedTools: [...ch.allowedTools, ...job.allowed],
       permissionMode: CLAUDE_PERMISSION_MODE[job.permissionMode],
       systemPrompt: jobPrompt(ch, job.agentId),
+      compact: teammate(job.agentId)?.jobCompact,
       ...(job.size === "small" ? SMALL_JOB : job.model ? { model: job.model } : {}),
       onActivity: (s) => {
         job.activity = s;
