@@ -305,6 +305,12 @@ Jobs and memories stay.
   its message menu, the sidebar or View in Claude in Slack, once the job has
   ended. Not while it runs: the app would resume the session next to the
   job's own run, answer the last step on its own and fork the session.
+- **Channel names** are in English: letters, numbers, spaces and punctuation.
+  Spaces and punctuation become hyphens, and capitals become small letters.
+  Anything else (another alphabet, accents, emoji) is refused, in New channel,
+  in Slack's `new channel` and through MCP. A Slack channel with such a name
+  still links, as `#slack-channel` here. What's written in a channel can be in
+  any language.
 - **Menus:** right-click (or Shift+F10 on, or on a phone long-press) a message, a channel or a
   teammate. A message: react, reply, copy, try again, open or stop its job,
   message the teammate, and when it was sent and what it cost. A channel: mark
@@ -313,6 +319,15 @@ Jobs and memories stay.
   per browser. A muted channel still notifies you when a teammate needs your OK.
   A message's hover buttons (react, reply, feedback, ⋯) sit beside it, never over
   its text. Esc or × closes the side panel (Sessions or Waiting on you).
+- **No chat open:** Esc first cancels what's open, one thing a press (the @
+  picker, a menu or dialog, a reply, the transcript, the side panel). A side
+  panel docked beside the chat is left as it is, unless the focus is in it: only
+  one lying over the chat, in a narrower window, is closed first. With
+  nothing left it closes the chat and shows a standby page, or the chat list in a
+  narrow window. No chat counts as being read there, so new messages show as
+  unread and notify, also in the one you closed. Its unsent text and files are
+  there when you open it again. A reload stays on standby (the unsent ones go, as
+  with any reload).
   A job card's footer says its state: "Done 09:41", "Failed …", "Stopped …", or
   "Waiting for your OK since …" with a link to the request; a teammate's words
   show above the cards its turn started.
@@ -333,6 +348,12 @@ Jobs and memories stay.
   job's brief. That works for files from Downloads or the Desktop, which the
   sandbox otherwise keeps them out of. Uploads that never went out are
   deleted the next time the server starts.
+- **Unsent messages:** what you've typed, the files and the message you're
+  replying to stay with their chat until you send them; another chat shows its
+  own. They're kept while the window is open, not over a reload.
+- **Home and End:** in a message box they go to the start and end of the line,
+  with Cmd or Ctrl to the start and end of the whole text, and Shift selects,
+  on a Mac too.
 - **Reply to a message:** hover a message → ↩ beside it, or Reply in its menu. The composer shows what
   you're answering (Esc cancels), and the posted message quotes it (click the
   quote to jump there). A reply to a teammate's message goes to that teammate

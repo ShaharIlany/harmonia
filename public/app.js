@@ -9,11 +9,12 @@
     people: {}, // lowercased name → { name, color, me }
     channels: [],
     current: null,
-    view: "channel", // "channel" | agent id
+    view: "channel", // "channel" | "standby" (no chat open) | a page: "setup", "slack", "usage" or an agent id
     msgs: {}, // channelId → Message[]
     activity: {}, // channelId → { agentId: status }
     unread: {},
     defaultCwd: "",
+    channelName: "",
     cli: null,
     usage: null, // { fiveHour: { utilization, resetsAt }, sevenDay: {...}, at }
     sessions: [], // the six chat sessions: { agentId, sessionId, busyIn, activity, queue, turns, cost, context, cacheRead, inputTotal }
@@ -281,7 +282,7 @@
     }
     return openChannel(c.id);
   }
-  $("menu").addEventListener("click", () => $("app").classList.toggle("nav-open"));
+  for (const id of ["menu", "standby-menu"]) $(id).addEventListener("click", () => $("app").classList.toggle("nav-open"));
 
   // ---------- Claude CLI sign-in ----------
   function renderCli() {
@@ -540,6 +541,10 @@
   let replyTo = null; // { id, author, text } the composer is replying to
   function setReply(m) {
     replyTo = m ? { id: m.id, author: m.author, text: replyTextOf(m) } : null;
+    renderReply();
+    if (replyTo) input.focus();
+  }
+  function renderReply() {
     const bar = $("reply-bar");
     bar.hidden = !replyTo;
     if (!replyTo) return;
@@ -547,7 +552,6 @@
     bar.innerHTML = `${ic("reply", "sm")}<span class="rb-main"><span class="rb-label">Replying to <b>${esc(authorName(replyTo.author))}</b>${t ? ` <span class="rb-hint">· only ${esc(t.name)} is woken</span>` : ""}</span>
       <span class="rb-text" dir="${textDir(replyTo.text)}">${esc(snippet(replyTo.text))}</span></span>
       <button type="button" class="btn ghost icon sm rb-x" data-reply-cancel aria-label="Cancel the reply" title="Cancel (Esc)">${ic("x", "sm")}</button>`;
-    input.focus();
   }
   const replyTextOf = (m) =>
     m.kind === "permission" ? `asks to use ${m.meta.permission.tool}` : m.kind === "tools" ? `asks for ${m.meta.toolRequest.tools.map((x) => x.name).join(", ")}` : m.text || filesLabel(m.meta && m.meta.files);
@@ -1154,7 +1158,7 @@
     $("app").classList.remove("transcript-open");
   }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && tx && !e.defaultPrevented && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) closeTranscript();
+    if (e.key === "Escape" && tx && !e.defaultPrevented && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) (e.preventDefault(), closeTranscript());
   });
 
   function setSessionsOpen(open, remember = true) {
@@ -1320,17 +1324,26 @@
     setAsksOpen(open);
     if (open) tidyAsks();
   });
+  // In a narrower window the side panel lies over the chat instead of beside it (style.css has the same width).
+  const panelOverlays = () => matchMedia("(max-width: 1100px)").matches;
   /** × on either panel, and Esc, close the side panel: Waiting on you doesn't fall back to Sessions. */
   function closePanels() {
     if (!$("asks").hidden) setAsksOpen(false);
     setSessionsOpen(false);
   }
-  // Esc closes the side panel, unless something nearer uses it (a menu, a dialog, a field, the composer's pop-up or reply).
+  // Esc cancels what's open, one thing a press, and with nothing left it closes the chat. A menu, a dialog and other
+  // fields keep their own Esc, and one that ends an IME composition (a held key) isn't a new press.
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.defaultPrevented || S.view !== "channel" || !menuEl.hidden || document.querySelector("dialog[open]")) return;
+    if (e.key !== "Escape" || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+    if (S.view !== "channel" || !menuEl.hidden || document.querySelector("dialog[open]")) return;
     if (e.target.closest("input, select, textarea, [contenteditable]") && e.target !== $("input")) return;
-    if ($("asks").hidden && $("app").classList.contains("sessions-closed")) return;
-    closePanels();
+    if (!pop.hidden) return (pop.hidden = true);
+    if (replyTo) return setReply(null);
+    if (tx) return closeTranscript();
+    // A panel docked beside the chat isn't something to cancel: Esc leaves it as you had it, unless you're in it.
+    const panel = !$("asks").hidden || !$("app").classList.contains("sessions-closed");
+    if (panel && (panelOverlays() || e.target.closest(".panel"))) return closePanels();
+    closeChannel();
   });
 
   async function sendAnswer(id) {
@@ -1396,8 +1409,7 @@
       return renderAsks();
     }
     if (d.askShow) {
-      // On a narrow screen the panel lies over the chat.
-      if (matchMedia("(max-width: 1100px)").matches) setAsksOpen(false);
+      if (panelOverlays()) setAsksOpen(false);
       return gotoMessage(d.askShow);
     }
     const id = d.askDone || d.askReopen;
@@ -1428,10 +1440,11 @@
     if (view !== "channel") closeTranscript();
     S.view = view;
     $("channel-view").hidden = view !== "channel";
-    $("agent-view").hidden = view === "channel" || view === "slack" || view === "usage" || view === "setup";
+    $("agent-view").hidden = ["channel", "standby", "slack", "usage", "setup"].includes(view);
     $("slack-view").hidden = view !== "slack";
     $("usage-view").hidden = view !== "usage";
     $("setup-view").hidden = view !== "setup";
+    $("standby-view").hidden = view !== "standby";
     $("setup-link").setAttribute("aria-current", view === "setup" ? "page" : "false");
     $("app").classList.remove("nav-open");
     renderSidebar();
@@ -1440,12 +1453,14 @@
 
   async function openChannel(id) {
     if (!(await canLeave())) return;
-    if (S.current !== id && replyTo) setReply(null);
     if (tx && tx.ch !== id) closeTranscript();
+    const switched = S.current !== id;
+    if (switched) switchDraft(id);
     S.current = id;
     S.unread[id] = 0;
     saveUnread();
     store.set("harmonia:channel", id);
+    store.set("harmonia:standby", "");
     showView("channel");
     const c = currentChannel();
     $("input").placeholder = window.HeadingOut.placeholder(c);
@@ -1462,6 +1477,19 @@
     updateTitle();
     autosize();
     $("input").focus();
+    if (switched) input.scrollTop = input.scrollHeight; // the caret is at the end of a restored draft
+  }
+
+  /**
+   * No chat open, so none counts as being read. The one you left stays S.current: its unsent text is still in the box
+   * when you open it again, and a reload stays on standby.
+   */
+  function closeChannel() {
+    store.set("harmonia:standby", "1");
+    showView("standby");
+    document.activeElement?.blur();
+    // In a narrow window the chat list is what "no chat" looks like.
+    $("app").classList.toggle("nav-open", matchMedia("(max-width: 760px)").matches);
   }
 
   // ---------- ClickUp task ----------
@@ -1792,6 +1820,45 @@
     }
   });
 
+  // What you haven't sent waits in its own chat, as the attached files do (pending, below).
+  const drafts = {}; // channel id → { text, reply }, for the chats you're not in
+
+  function showDraft(d) {
+    input.value = d.text;
+    replyTo = d.reply;
+    renderReply();
+  }
+
+  function switchDraft(id) {
+    if (S.current) drafts[S.current] = { text: input.value, reply: replyTo };
+    showDraft(drafts[id] || { text: "", reply: null });
+    input.selectionStart = input.selectionEnd = input.value.length;
+    pop.hidden = true;
+    popSel = 0;
+  }
+
+  // A message that didn't go out returns to the chat it was written in, unless something newer was written there.
+  function restoreDraft(chId, text, reply) {
+    const here = chId === S.current;
+    const now = here ? { text: input.value, reply: replyTo } : drafts[chId];
+    const back = { text: now.text || text, reply: now.reply || reply };
+    if (!here) return void (drafts[chId] = back);
+    showDraft(back);
+    autosize();
+  }
+
+  // On a Mac, Home and End only scroll. In a message box they go to the ends of the line as you see it, or with Cmd or
+  // Ctrl to the ends of the whole text, and Shift selects. "backward" and "forward" are logical, so Hebrew works too.
+  if (/Mac/.test(navigator.platform))
+    document.addEventListener("keydown", (e) => {
+      if ((e.key !== "Home" && e.key !== "End") || e.altKey || e.isComposing || e.keyCode === 229 || !e.target.matches("#input, .ask-input")) return;
+      e.preventDefault();
+      const all = e.metaKey || e.ctrlKey;
+      getSelection().modify(e.shiftKey ? "extend" : "move", e.key === "Home" ? "backward" : "forward", all ? "documentboundary" : "lineboundary");
+      if (all) e.target.scrollTop = e.key === "Home" ? 0 : e.target.scrollHeight; // moving the caret this way doesn't scroll to it
+      if (!pop.hidden) updatePop(); // the caret may have left the @word
+    });
+
   input.addEventListener("input", (e) => {
     composerLists.onInput(e, input);
     autosize();
@@ -1841,8 +1908,7 @@
       $("send").disabled = true;
       await Promise.all(files.map((a) => a.upload));
       if (files.some((a) => a.status === "failed")) {
-        if (!input.value) input.value = text;
-        autosize();
+        restoreDraft(chId, text, re);
         return toast("A file didn't upload. Click it to try again, or take it off.");
       }
     }
@@ -1855,9 +1921,8 @@
       await api(`/api/channels/${chId}/messages`, { text, ...(re && { replyTo: re.id }), ...(ready.length && { files: ready.map((a) => a.id) }) });
       ready.forEach(forget);
     } catch (err) {
-      if (re) setReply(S.msgs[chId]?.find((x) => x.id === re.id) || null);
-      if (!input.value) input.value = text;
       pending[chId] = [...ready, ...pendingOf(chId)];
+      restoreDraft(chId, text, re);
       renderAttachBar();
       toast(err.message);
     }
@@ -1988,7 +2053,10 @@
   function showSlug() {
     $("new-channel-name").removeAttribute("aria-invalid");
     const name = $("new-channel-name").value.trim();
-    $("new-channel-slug").textContent = name && channelSlug(name) !== name ? `Will be created as #${channelSlug(name)}` : "";
+    $("new-channel-slug").classList.remove("bad");
+    // No preview for a name the server is going to refuse (its rule comes with the state).
+    const ok = new RegExp(S.channelName).test(name);
+    $("new-channel-slug").textContent = ok && channelSlug(name) !== name ? `Will be created as #${channelSlug(name)}` : "";
   }
   const folderExists = (path) => api("/api/folder-check", { path }).then((r) => r.exists, () => true);
   let folderTimer;
@@ -2010,6 +2078,7 @@
     $("new-channel-form").reset();
     $("new-channel-error").textContent = "";
     $("new-channel-slug").textContent = "";
+    $("new-channel-slug").classList.remove("bad");
     $("new-channel-name").removeAttribute("aria-invalid");
     // The current channel's folder, if it's still there; else the default working folder.
     const here = currentChannel()?.cwd;
@@ -2037,9 +2106,12 @@
       if (!S.channels.find((c) => c.id === ch.id)) S.channels.push(ch);
       openChannel(ch.id);
     } catch (err) {
-      $("new-channel-error").textContent = err.message;
-      // Point at the field that's wrong.
-      const field = /folder/i.test(err.message) ? $("new-channel-cwd") : $("new-channel-name");
+      // Point at the field that's wrong. A name's error goes right under it, a folder's at the bottom.
+      const folder = /folder/i.test(err.message);
+      $("new-channel-error").textContent = folder ? err.message : "";
+      $("new-channel-slug").textContent = folder ? $("new-channel-slug").textContent : err.message;
+      $("new-channel-slug").classList.toggle("bad", !folder);
+      const field = folder ? $("new-channel-cwd") : $("new-channel-name");
       field.setAttribute("aria-invalid", "true");
       field.focus();
     }
@@ -2057,14 +2129,15 @@
       S.headingOut = e.headingOut;
       window.HeadingOut.render();
     } else if (e.type === "message") {
-      (S.msgs[e.channelId] ||= []);
-      if (S.msgs[e.channelId].some((m) => m.id === e.message.id)) return;
-      S.msgs[e.channelId].push(e.message);
       const m = e.message;
+      // A chat that isn't loaded yet stays so: openChannel fetches the whole of it.
+      const list = S.msgs[e.channelId];
+      if (list?.some((x) => x.id === m.id)) return;
+      list?.push(m);
       if (m.kind !== "status") S.previews[e.channelId] = m;
       const here = e.channelId === S.current && S.view === "channel";
       if (here) {
-        appendMessage(m);
+        if (list) appendMessage(m);
         renderSessions();
         renderAsks();
         if (m.kind === "permission" && m.meta.permission.jobId) refreshJobCards(e.channelId, m.meta.permission.jobId); // its "Show the request" link
@@ -2197,6 +2270,7 @@
     S.channels = st.channels;
     S.previews = st.previews || {};
     S.defaultCwd = st.defaultCwd;
+    S.channelName = st.channelName;
     setRoster(st.roster);
     setSlack(st.slack, st.slackLinks);
     S.senders = st.senders || [];
@@ -2212,7 +2286,9 @@
     setAsksOpen(store.get("harmonia:asks") === "1", false);
     const saved = store.get("harmonia:channel");
     const live = S.channels.filter((c) => c.status !== "archived");
-    await openChannel(S.channels.some((c) => c.id === saved) ? saved : (live[0] || S.channels[0]).id);
+    const last = S.channels.some((c) => c.id === saved) ? saved : (live[0] || S.channels[0]).id;
+    if (store.get("harmonia:standby")) (S.current = last), closeChannel();
+    else await openChannel(last);
     window.HeadingOut.render();
     refreshCli();
     // Something Harmonia needs is missing: open the page that says what.

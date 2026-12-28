@@ -23,7 +23,7 @@ import { openFolder, openInChrome, openPath, openUrl, revealPath, run, runInTerm
 import { EFFORTS, MODELS, deleteMemory, installStarterAgents, listMemories, memoryDir, readAgent, readMemory, validMemoryName, writeAgent, writeMemory } from "./agents";
 import { CHAT_EFFORTS, CHAT_MODELS, COMPACT_CHOICES, ROSTER, USER_NAME, teammate, updateTeammate } from "./roster";
 import { CLAUDE, defaultCompactWindow, onUsage, probeUsage, type Usage } from "./runner";
-import { CHANNEL_STATUSES, PERMISSION_MODES, agentSessions, channels, createChannel, dmOf, messages, saveChannels, saveMessages,type Channel, type ChannelStatus, type Message } from "./store";
+import { CHANNEL_NAME, CHANNEL_NAME_ERROR, CHANNEL_STATUSES, PERMISSION_MODES, agentSessions, channels, createChannel, dmOf, messages, saveChannels, saveMessages,type Channel, type ChannelStatus, type Message } from "./store";
 import { CLICKUP_TASK_PREFIX, CLICKUP_WORKSPACE } from "./paths";
 import { setting } from "./env";
 import { applyUpdate, cantRestart, checkForUpdates, noteActivity, restartPending, restartWhenIdle, startUpdates, updateStatus, type UpdateStatus } from "./updates";
@@ -231,6 +231,7 @@ const state = () => ({
   senders: listSenders(),
   tunnel: tunnel.status(),
   defaultCwd: DEFAULT_CWD,
+  channelName: CHANNEL_NAME.source,
   stub: !!setting("STUB"),
   channels: allChannels(),
   previews: Object.fromEntries(allChannels().map((c) => [c.id, preview(c.id)])),
@@ -305,6 +306,15 @@ function startCliLogin() {
 
 // ---------- HTTP ----------
 
+/** The channel a path names. The page percent-encodes the id, and an older channel with a Hebrew name has one that does. */
+function channelAt(segment: string): Channel | undefined {
+  try {
+    return channels.get(decodeURIComponent(segment));
+  } catch {
+    return undefined; // not valid percent-encoding
+  }
+}
+
 Bun.serve({
   port: PORT,
   hostname: "127.0.0.1",
@@ -349,7 +359,7 @@ Bun.serve({
     const up = p.match(/^\/api\/channels\/([^/]+)\/upload$/);
     if (up && req.method === "POST") {
       if (!ORIGINS.has(req.headers.get("origin") ?? "") || !req.headers.get("content-type")?.includes("application/octet-stream")) return json({ error: "forbidden" }, 403);
-      const ch = channels.get(up[1]);
+      const ch = channelAt(up[1]);
       if (!ch) return json({ error: "not found" }, 404);
       if (ch.status === "archived") return json({ error: `#${ch.name} is archived. Unarchive it to post.` }, 409);
       const size = Number(req.headers.get("content-length") ?? NaN);
@@ -516,6 +526,7 @@ Bun.serve({
         const name = String(body.name ?? "").trim();
         const cwd = String(body.cwd ?? "").trim() || DEFAULT_CWD;
         if (!name) return json({ error: "Give the channel a name." }, 400);
+        if (!CHANNEL_NAME.test(name)) return json({ error: CHANNEL_NAME_ERROR }, 400);
         if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return json({ error: `No such folder: ${cwd}` }, 400);
         return json(newChannel(name, cwd));
       }
@@ -604,7 +615,7 @@ Bun.serve({
       // ----- Channels -----
       // A file on a message: shown (a picture), opened in its app, or shown in the Finder.
       const f = p.match(/^\/api\/channels\/([^/]+)\/files\/([0-9a-f]{12})(?:\/(open|reveal))?$/);
-      const fch = f && channels.get(f[1]);
+      const fch = f && channelAt(f[1]);
       if (f) {
         const file = fch && findAttachment(fch.id, messages.get(fch.id) ?? [], f[2]);
         const path = file && attachmentPath(fch!.id, file);
@@ -619,7 +630,7 @@ Bun.serve({
       // looked up here) and byte offsets, never a path.
       const tr = p.match(/^\/api\/channels\/([^/]+)\/jobs\/([^/]+)\/transcript$/);
       if (tr && !post) {
-        const tch = channels.get(tr[1]);
+        const tch = channelAt(tr[1]);
         const job = tch && /^j\d+$/.test(tr[2]) ? tch.jobs.find((j) => j.id === tr[2]) : undefined;
         if (!tch || !job) return json({ error: "No such job." }, 404);
         const num = (name: string) => {
@@ -642,7 +653,7 @@ Bun.serve({
       }
 
       const m = p.match(/^\/api\/channels\/([^/]+)\/(messages|stop|stop-job|permission|permission-mode|tools|open-session|retry|continue|status|task|open-task|open-folder|react|feedback|ask|ask-split|ask-tidy)$/);
-      const ch = m && channels.get(m[1]);
+      const ch = m && channelAt(m[1]);
       if (!m || !ch) return json({ error: "not found" }, 404);
 
       if (m[2] === "messages" && !post) return json(messages.get(ch.id) ?? []);

@@ -175,6 +175,12 @@ button.avatar { cursor: pointer; }
 .panel.asks { width: 380px; }
 .app.sessions-closed .sessions, .app.asks-open .sessions { display: none; }
 
+/* No chat open */
+.standby { align-items: center; justify-content: center; gap: 12px; padding: 16px; position: relative; text-align: center; color: var(--muted-foreground); }
+.standby .mark { width: 72px; height: 72px; }
+.standby p { margin: 0; }
+.standby .menu-btn { position: absolute; top: 12px; inset-inline-start: 8px; }
+
 /* ===================== Sidebar ===================== */
 .sb-head { display: flex; align-items: center; gap: 8px; padding: 14px 14px 10px; }
 .sb-head .mark { width: 24px; height: 24px; flex: none; }

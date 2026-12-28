@@ -59,7 +59,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DATA, DEFAULT_CWD } from "./paths";
 import { ROSTER, USER_NAME, nameOf, teammate, type Teammate } from "./roster";
-import { channels, createChannel, dmOf, messages, saveChannels, saveMessages, type Channel, type ChannelStatus, type Message } from "./store";
+import { CHANNEL_NAME, CHANNEL_NAME_ERROR, channels, createChannel, dmOf, messages, saveChannels, saveMessages, type Channel, type ChannelStatus, type Message } from "./store";
 import type { Event } from "./team";
 import { claudeProjects, projectOf, tilde, type Project } from "./projects";
 import { SLACK_API, SlackError, SlackSocket, isAuthError, slackAuth, slackCall, slackUpload, socketAppId, type Envelope } from "./slack-socket";
@@ -1214,7 +1214,7 @@ export class SlackBridge {
     const kind: Link["kind"] = ev.channel_type === "im" ? "dm" : ev.channel_type === "mpim" ? "group" : ev.channel_type === "group" ? "private" : "channel";
     let name: string | undefined;
     if (kind === "channel" || kind === "private") name = await this.api("conversations.info", { channel: ev.channel }).then((j) => j.channel?.name, () => undefined);
-    const ch = createChannel(kind === "dm" ? "slack" : kind === "group" ? "slack group dm" : `slack ${name ?? "channel"}`, DEFAULT_CWD);
+    const ch = createChannel(kind === "dm" ? "slack" : kind === "group" ? "slack group dm" : `slack ${name && CHANNEL_NAME.test(name) ? name : "channel"}`, DEFAULT_CWD);
     this.deps.channelCreated(ch);
     const link: Link = { conversationId: ev.channel, kind, channelId: ch.id, name, createdAt: Date.now() };
     this.links[link.conversationId] = link;
@@ -1350,6 +1350,8 @@ export class SlackBridge {
     const c = this.config!;
     const name = slackChannelName(cmd.name);
     if (!name) return `give it a name: *@${APP_NAME} new ${cmd.private ? "private " : ""}channel <name>*.`;
+    // Before anything is made in Slack. Slack sends an emoji as :its_name:, which would pass as English.
+    if (!CHANNEL_NAME.test(cmd.name) || /:[\w+'-]+:/.test(cmd.name)) return CHANNEL_NAME_ERROR;
     const people = await this.people(raw);
     if (people.unknown.length) return `there's nobody in this workspace with the email ${people.unknown.join(", ")}.`;
     let made: any;
