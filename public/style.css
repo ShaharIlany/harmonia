@@ -208,6 +208,14 @@ button.avatar { cursor: pointer; }
 .row .nm .badge { height: 17px; }
 .row .sub { font-size: 12px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .row .sub .c-typing { color: var(--info); }
+/* By a row's name: who's writing there (dots) and the jobs running there (spinner). The name gives way, not the marks. */
+.row > .nm { flex: 1; }
+.row .act { display: inline-flex; align-items: center; gap: 2px; flex: none; color: var(--info); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.row .act .dots { gap: 2px; }
+.row .act .dots i { width: 4px; height: 4px; background: var(--info); animation-delay: var(--at); }
+.row .act .dots i:nth-child(2) { animation-delay: calc(var(--at) + .2s); }
+.row .act .dots i:nth-child(3) { animation-delay: calc(var(--at) + .4s); }
+.row .act .spin { animation-delay: var(--at); }
 .row.archived { color: var(--muted-foreground); font-weight: 400; }
 .c-none { padding: 16px 8px; color: var(--muted-foreground); font-size: 13px; text-align: center; list-style: none; }
 .sb-foot { border-top: 1px solid var(--sidebar-border); padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
