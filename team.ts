@@ -147,6 +147,9 @@ const RESUME_WITHIN = 60 * 60_000;
 const JOB_RESUME_PROMPT =
   "Harmonia restarted for an app update while you were working, and your run was cut off. Continue the job from where you stopped. Check what's already done (files, commands, anything you sent) before you redo any of it.";
 
+/** In front of a brief that's sent again: Harmonia may have closed before it heard that the job had read it, and begun. */
+const RESENT = "You may have started on this already: check what's done or sent before you redo it.";
+
 const allowedPrompt = (rules: string[]) => `${USER_NAME} allowed ${rules.join(", ")}. Continue the job from where you stopped.`;
 
 export class Team {
@@ -741,9 +744,13 @@ export class Team {
     const sent = job.messages ?? [];
     const withMessages = (text: string, list: JobMessage[]) => [text, ...list.map((m) => composeJobMessage(job.agentId, m))].join("\n\n");
     const unread = sent.filter((m) => !m.read);
-    this.runJob(ch, job, withMessages(prompt, unread), true, withMessages(job.brief, sent), unread);
-    job.unreadPrompt = prompt; // the messages are kept apart, and added again
+    const again = withMessages(prompt, unread);
+    this.runJob(ch, job, job.unreadPrompt ? `${RESENT}\n\n${again}` : again, true, `${RESENT}\n\n${withMessages(this.startOver(job), sent)}`, unread);
+    job.unreadPrompt = prompt; // that line and the messages are kept apart, and added again
   }
+
+  /** What a job starts over with: all it was first told, with the chat's context, if it never read that. Else its brief. */
+  private startOver = (job: Job) => (job.unreadPrompt?.includes(job.brief) ? job.unreadPrompt : job.brief);
 
   // ---------- Heading out (heading-out.ts) ----------
 
@@ -1135,7 +1142,7 @@ export class Team {
       const key = `${ch.id}:${item.agentId}`;
       if (item.events?.length) this.events.set(key, [...item.events, ...(this.events.get(key) ?? [])]);
       if (job && goesOn(item))
-        this.queueEvent(ch, item.agentId, `Your job ${job.id} "${job.title}" stopped when Harmonia closed, and hasn't been resumed. Continue it (continue_job) only if ${USER_NAME} asks.${job.unreadPrompt ? " It never read what it was last told, so give it that again then." : ""}`);
+        this.queueEvent(ch, item.agentId, `Your job ${job.id} "${job.title}" stopped when Harmonia closed, and hasn't been resumed. Continue it (continue_job) only if ${USER_NAME} asks.${job.unreadPrompt ? " It may not have read what it was last told: give it that again then, and have it check first what's done or sent." : ""}`);
     }
     saveChannels();
     if (!items.length) return;
@@ -1953,8 +1960,9 @@ export class Team {
         // Cut off before Claude Code saved its session: start it again from its brief.
         if (!stopped && neverSaved) {
           job.cost += r.cost ?? 0;
+          const told = this.startOver(job);
           this.runJob(ch, job, fresh, false, undefined, carried);
-          job.unreadPrompt = job.brief; // the messages are kept apart, as in pickUpJob
+          job.unreadPrompt = told; // the messages are kept apart, as in pickUpJob
           return;
         }
         job.cost += r.cost ?? 0;
@@ -2022,6 +2030,7 @@ export class Team {
     const one = pids.length === 1;
     this.post(ch, {
       author: "system",
+      meta: { via: "slack" }, // app only, like the restart note: nobody in a linked Slack conversation can do anything about it
       text:
         `${who} can't start yet. A run from before Harmonia closed (process ${pids.join(", ")}) may still be at work on the same session, and Harmonia couldn't stop it or tell for sure what it is. ` +
         `If ${one ? "that process is" : "those processes are"} \`claude\`, quit ${one ? "it" : "them"} in Activity Monitor, or run \`kill ${pids.join(" ")}\` in Terminal: this goes on by itself then. Or ${stop}.`,

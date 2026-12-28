@@ -262,12 +262,15 @@ Jobs and memories stay.
     the list. An archived chat, or a chat or teammate that's gone, is left out,
     and the list says so.
   - A job stopped before it had read what it was told (it was still waiting for an
-    old run, say) is told that again, instead of only to continue.
+    old run, say) is told that again, instead of only to continue. It may have begun
+    after all, if Harmonia was killed right then, so it's told to check what's done
+    or sent first.
   - If Harmonia was killed, the `claude` runs it left behind on these sessions
     are stopped at the next start: only processes it noted itself (`claude-runs/` in
     the data folder) whose start time still matches. One it can't be sure of is
     left alone, and its job or teammate waits until that run is gone. After a minute
-    the chat says so, with the process number and what to do.
+    the chat says so, with the process number and what to do (not in Slack, if the
+    chat is linked).
     With Heading out off it's the same after a crash: continuing a session stops
     its old run first.
     What an old run had started itself (its dev server, say) can stay up if the run
