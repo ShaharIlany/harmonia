@@ -11,6 +11,8 @@ export type Teammate = {
   color: string;
   chatModel: string; // the model of the teammate's chat session
   chatEffort: string;
+  chatCompact: string; // when its chat session is compacted (COMPACT_CHOICES); "" is the default
+  jobCompact: string; // the same for its jobs
   routing: string; // a few keywords for Mozart (mozart.ts): what to send this teammate when nobody is named
 };
 
@@ -24,6 +26,10 @@ export const CHAT_MODELS: Record<string, { label: string; input: number; output:
   "claude-fable-5-2": { label: "Fable 5.2", input: 8, output: 40, cacheRead: 0.2 },
 };
 export const CHAT_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+/** A teammate's own compaction window (runner.ts), besides "" for the default. "off" is the model's whole window. */
+export const COMPACT_CHOICES = ["100k", "150k", "200k", "300k", "400k", "600k", "off"];
+// Anything else in a hand-edited team.json counts as the default.
+const compactChoice = (v: unknown) => (COMPACT_CHOICES.includes(v as string) ? (v as string) : "");
 
 // `id` is the agent file name in ~/.claude/agents (claude --agent <id>) and never changes.
 // The rest is edited from the app's settings page and saved back to team.json.
@@ -44,6 +50,8 @@ export const ROSTER: Teammate[] = JSON.parse(readFileSync(FILE, "utf8")).map((t:
   color: (t.color?.toLowerCase() === OLD_COLORS[t.id] ? (TEAM_DEFAULTS.find((d) => d.id === t.id)?.color ?? t.color) : t.color)?.toLowerCase(),
   chatModel: t.chatModel ?? "claude-opus-5-6",
   chatEffort: t.chatEffort ?? "low",
+  chatCompact: compactChoice(t.chatCompact),
+  jobCompact: compactChoice(t.jobCompact),
   routing: t.routing ?? TEAM_DEFAULTS.find((d) => d.id === t.id)?.routing ?? "",
 }));
 
@@ -72,6 +80,7 @@ export function updateTeammate(id: string, patch: Partial<Omit<Teammate, "id">>)
   if (!/^#[0-9a-f]{6}$/i.test(next.color)) return "The colour must look like #3b82f6.";
   if (!CHAT_MODELS[next.chatModel]) return "Unknown chat model.";
   if (!CHAT_EFFORTS.includes(next.chatEffort)) return "Unknown chat effort.";
+  if ([next.chatCompact, next.jobCompact].some((v) => v !== compactChoice(v))) return "Unknown compaction limit.";
   Object.assign(t, {
     name: next.name,
     avatar: next.avatar.trim(),
@@ -79,6 +88,8 @@ export function updateTeammate(id: string, patch: Partial<Omit<Teammate, "id">>)
     color: next.color,
     chatModel: next.chatModel,
     chatEffort: next.chatEffort,
+    chatCompact: next.chatCompact,
+    jobCompact: next.jobCompact,
     routing: String(next.routing ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
   });
   writeFileSync(FILE, JSON.stringify(ROSTER, null, 2) + "\n");

@@ -20,8 +20,8 @@ import rubikTtf from "./public/fonts/Rubik.ttf" with { type: "file" };
 import type { ServerWebSocket } from "bun";
 import { openFolder, openInChrome, openPath, openUrl, revealPath, run, runInTerminal } from "./platform";
 import { EFFORTS, MODELS, deleteMemory, installStarterAgents, listMemories, memoryDir, readAgent, readMemory, validMemoryName, writeAgent, writeMemory } from "./agents";
-import { CHAT_EFFORTS, CHAT_MODELS, ROSTER, USER_NAME, teammate, updateTeammate } from "./roster";
-import { CLAUDE, onUsage, probeUsage, type Usage } from "./runner";
+import { CHAT_EFFORTS, CHAT_MODELS, COMPACT_CHOICES, ROSTER, USER_NAME, teammate, updateTeammate } from "./roster";
+import { CLAUDE, defaultCompactWindow, onUsage, probeUsage, type Usage } from "./runner";
 import { CHANNEL_STATUSES, PERMISSION_MODES, agentSessions, channels, createChannel, dmOf, messages, saveChannels, saveMessages,type Channel, type ChannelStatus, type Message } from "./store";
 import { CLICKUP_TASK_PREFIX, CLICKUP_WORKSPACE } from "./paths";
 import { setting } from "./env";
@@ -199,6 +199,8 @@ const state = () => ({
   efforts: EFFORTS,
   chatModels: Object.fromEntries(Object.entries(CHAT_MODELS).map(([id, m]) => [id, m.label])),
   chatEfforts: CHAT_EFFORTS,
+  compactChoices: COMPACT_CHOICES,
+  compactDefaults: { chat: defaultCompactWindow("CHAT"), job: defaultCompactWindow("JOB") },
   teamAgents: TEAM_AGENTS,
   clickupWorkspace: CLICKUP_WORKSPACE,
   clickupTaskPrefix: CLICKUP_TASK_PREFIX,
@@ -551,6 +553,8 @@ Bun.serve({
           ...(body.color !== undefined && { color: String(body.color) }),
           ...(body.chatModel !== undefined && { chatModel: String(body.chatModel) }),
           ...(body.chatEffort !== undefined && { chatEffort: String(body.chatEffort) }),
+          ...(body.chatCompact !== undefined && { chatCompact: String(body.chatCompact) }),
+          ...(body.jobCompact !== undefined && { jobCompact: String(body.jobCompact) }),
           ...(body.routing !== undefined && { routing: String(body.routing) }),
         };
         const err =

@@ -68,6 +68,7 @@ export type RunOptions = {
   mode?: string[]; // replaces the agent/chat arguments (the router's own flags)
   model?: string; // jobs: run at this model instead of the agent file's
   effort?: string; // jobs: and at this effort
+  compact?: string; // the teammate's compaction limit for this kind of run (roster.ts); "" or unset is the default
 };
 
 /** A small job (a lookup, a summary, a mechanical change) doesn't need the agent file's Opus at high effort. */
@@ -232,11 +233,28 @@ function waitAfterAnswer(stopsAt: (number | undefined)[]) {
  * own window. Claude Code's smallest is 100k.
  * Chat turns get their channel's new messages in the prompt, so a chat session needs little history: 100k. Jobs keep
  * more of their work in view: 200k, which still compacts a job that goes on for hours or is continued round after round.
+ * A teammate's own limit (the agent page) beats all of this.
  */
 const COMPACT_WINDOW = { CHAT: "100k", JOB: "200k" };
 function compactWindow(kind: keyof typeof COMPACT_WINDOW): string | undefined {
   const v = setting(`${kind}_COMPACT_WINDOW`)?.trim() || COMPACT_WINDOW[kind];
   return v.toLowerCase() === "off" ? undefined : v;
+}
+
+// Claude Code never uses more than the model has, so this is every model's whole window. It has to be said: with the
+// variable unset, an inherited value or Claude Code's own settings would still decide.
+const WHOLE_WINDOW = "1000000";
+
+/** Sets a run's compaction window. `own` is the teammate's choice (roster.ts), "" or undefined for the default. */
+export function setCompactWindow(env: Record<string, string | undefined>, kind: keyof typeof COMPACT_WINDOW, own?: string) {
+  if (own) return void (env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = own === "off" ? WHOLE_WINDOW : own);
+  const window = compactWindow(kind);
+  if (window) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ??= window;
+}
+
+/** What a run gets when the teammate has no limit of its own, as the agent page names it. */
+export function defaultCompactWindow(kind: keyof typeof COMPACT_WINDOW): string {
+  return process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? compactWindow(kind) ?? "off";
 }
 
 export function runAgent(o: RunOptions): Run {
@@ -279,8 +297,7 @@ export function runAgent(o: RunOptions): Run {
   const env = childEnv();
   // Every API call re-reads the whole conversation, so a session that is never compacted gets dearer with each step.
   // With a 1M window, the chat sessions reached 600k and long jobs 590k. Compacting at a smaller window keeps them small.
-  const window = o.mode ? undefined : compactWindow(o.chat ? "CHAT" : "JOB");
-  if (window) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ??= window;
+  if (!o.mode) setCompactWindow(env, o.chat ? "CHAT" : "JOB", o.compact);
 
   const proc = Bun.spawn(guarded([CLAUDE, ...args], o.cwd), {
     cwd: o.cwd,
