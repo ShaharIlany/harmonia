@@ -20,8 +20,12 @@
     updateRepo: "Update repo",
     voiceLanguages: "Voice note languages",
     permissionMode: "Permissions for new channels",
+    pauseAfterTurns: "Pause the chat after",
   };
   const MODES = { bypass: "Run everything without asking", acceptEdits: "Edit files freely, ask before commands", ask: "Ask before edits and commands" };
+
+  /** A turn limit as the select holds it; "" (Default) for none or one the server ignores. */
+  const turnsChoice = (v) => (v === "off" || (Number.isInteger(v) && v >= 1) ? String(v) : "");
 
   // ---------- Checks ----------
 
@@ -62,6 +66,13 @@
     if (spec.type === "bool") {
       const cur = v === true ? "true" : v === false ? "false" : "";
       return `<select name="${key}"><option value="" ${cur === "" ? "selected" : ""}>Default</option><option value="true" ${cur === "true" ? "selected" : ""}>On</option><option value="false" ${cur === "false" ? "selected" : ""}>Off</option></select>`;
+    }
+    if (spec.type === "turns") {
+      const cur = turnsChoice(v);
+      // A number written into the file by hand stays selectable, so saving the page doesn't drop it.
+      const nums = [...new Set([4, 8, 16, 30, 50, Number(cur) || 8])].sort((a, b) => a - b);
+      const opt = (id, label) => `<option value="${id}" ${cur === id ? "selected" : ""}>${label}</option>`;
+      return `<select name="${key}">${opt("", "Default (8 turns)")}${nums.map((n) => opt(String(n), `${n} turn${n === 1 ? "" : "s"}`)).join("")}${opt("off", "Off (never pauses)")}</select>`;
     }
     if (spec.type === "list") return `<textarea name="${key}" rows="3" class="mono" spellcheck="false">${esc(Array.isArray(v) ? v.join("\n") : "")}</textarea>`;
     if (key === "permissionMode")
@@ -324,7 +335,7 @@
   });
 
   // The settings you changed and haven't saved: leaving the page (or the window) asks first.
-  const asSaved = (spec, v) => (spec.type === "bool" ? (typeof v === "boolean" ? v : null) : spec.type === "list" ? (Array.isArray(v) ? v : []) : typeof v === "string" ? v.trim() : "");
+  const asSaved = (spec, v) => (spec.type === "turns" ? turnsChoice(v) : spec.type === "bool" ? (typeof v === "boolean" ? v : null) : spec.type === "list" ? (Array.isArray(v) ? v : []) : typeof v === "string" ? v.trim() : "");
   function unsaved() {
     const form = S.view === "setup" && cfg && !cfg.error && view().querySelector("[data-settings]");
     if (!form) return 0;

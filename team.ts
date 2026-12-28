@@ -16,6 +16,7 @@ import { chatToolsFor, JOB_MODELS, quickAnswer, runAgent, SMALL_JOB, type Run, t
 import { sandboxActive } from "./sandbox";
 import { parseTask } from "./tasks";
 import { defaultPermissionMode, permissionModeOf } from "./permission-mode";
+import { pauseAfterTurns } from "./setup";
 import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief, composeJobMessage, fill, jobPrompt, jobTitle, roster } from "./prompts";
 import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, allowCovers, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
@@ -39,8 +40,6 @@ import {
   type SlackRef,
 } from "./store";
 
-/** Agent turns allowed after one user message before the chat pauses (stops ping-pong). */
-const MAX_TURNS_PER_USER_MESSAGE = 8;
 const STUB = !!setting("STUB");
 
 // TEAM_AGENTS: the Claude Code project that holds the six chat sessions. Claude Code files a session (and its
@@ -133,7 +132,8 @@ type Resume = {
   turns: { channelId: string; agentId: string; seen?: number; events: string[]; answers?: string }[];
   queue: Record<string, string[]>;
   events: Record<string, string[]>;
-  turnsLeft: Record<string, number>;
+  turnsLeft: Record<string, number>; // JSON writes Infinity (no pause) as null
+  turnLimits?: Record<string, number>;
   jobs: { channelId: string; jobId: string }[];
 };
 const RESUME_FILE = join(DATA, "resume.json");
@@ -150,6 +150,7 @@ export class Team {
   private again = new Set<string>(); // `${channelId}:${agentId}`: new messages came in while it answered there
   private events = new Map<string, string[]>(); // `${channelId}:${agentId}` → job reports etc. for the next turn
   private turnsLeft = new Map<string, number>();
+  private turnLimits = new Map<string, number>(); // what each count started from, for the pause message
   private activity = new Map<string, string>(); // `${channelId}:${agentId}` → typing-bar status
   private turns = new Map<string, Turn>(); // per-turn token → the turn its job tools act for
   private jobRuns = new Map<string, Run>(); // `${channelId}:${jobId}`
@@ -353,7 +354,7 @@ export class Team {
     // An app posting for you (senders.ts) doesn't answer what a teammate asked you: it stays on your "Waiting on you".
     if (!msg.meta?.sender) ch.waitingOn = undefined;
     saveChannels();
-    this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
+    this.startCount(ch);
     this.closePauses(ch);
     if (ch.dm) {
       if (!target && !msg.meta?.sender && waitingOn === ch.dm) this.closeLatestAsk(ch, ch.dm, msg);
@@ -478,7 +479,7 @@ export class Team {
       return this.runJob(ch, job, allowedPrompt([p.rule]), true);
     }
     if (decision === "denied") return;
-    this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
+    this.startCount(ch);
     this.wake(ch, p.agentId);
   }
 
@@ -506,7 +507,7 @@ export class Team {
         ? `${USER_NAME} approved ${names}. You have ${r.tools.length > 1 ? "them" : "it"} now, here and in your jobs. Carry on with what you needed ${r.tools.length > 1 ? "them" : "it"} for.`
         : `${USER_NAME} denied ${names}. Do without ${r.tools.length > 1 ? "them" : "it"}, or ask what they'd prefer.`,
     );
-    this.turnsLeft.set(ch.id, Math.max(this.turnsLeft.get(ch.id) ?? 0, MAX_TURNS_PER_USER_MESSAGE));
+    this.startCount(ch);
     this.wake(ch, r.agentId);
   }
 
@@ -524,7 +525,7 @@ export class Team {
     while (j >= 0 && !(all[j].author === agentId && all[j].kind !== "error")) j--;
     if (j >= 0 && ch.lastSeen[agentId] !== undefined) ch.lastSeen[agentId] = Math.min(ch.lastSeen[agentId], j + 1);
     saveChannels();
-    this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
+    this.startCount(ch);
     this.wake(ch, agentId);
   }
 
@@ -568,6 +569,7 @@ export class Team {
       queue: Object.fromEntries([...this.queue].filter(([, q]) => q.length)),
       events: Object.fromEntries(this.events),
       turnsLeft: Object.fromEntries(this.turnsLeft),
+      turnLimits: Object.fromEntries(this.turnLimits),
       jobs: [...channels.values()].flatMap((c) => c.jobs.filter((j) => j.status === "running").map((j) => ({ channelId: c.id, jobId: j.id }))),
     };
     writeFileSync(RESUME_FILE, JSON.stringify(r, null, 1));
@@ -590,7 +592,8 @@ export class Team {
 
     const picked = new Map<string, string[]>(); // channel id → what's picked up there, for its note
     const note = (channelId: string, what: string) => picked.set(channelId, [...(picked.get(channelId) ?? []), what]);
-    for (const [id, n] of Object.entries(r.turnsLeft ?? {})) this.turnsLeft.set(id, n);
+    for (const [id, n] of Object.entries(r.turnsLeft ?? {})) this.turnsLeft.set(id, n ?? Infinity);
+    for (const [id, n] of Object.entries(r.turnLimits ?? {})) this.turnLimits.set(id, n ?? Infinity);
     for (const [key, lines] of Object.entries(r.events ?? {})) this.events.set(key, lines);
     const jobs = (r.jobs ?? []).flatMap((ref) => {
       const ch = channels.get(ref.channelId);
@@ -736,6 +739,13 @@ export class Team {
     }
   }
 
+  /** The count starts over (you wrote, or decided something): the setting as it is now applies from here. */
+  private startCount(ch: Channel) {
+    const limit = pauseAfterTurns();
+    this.turnsLeft.set(ch.id, limit);
+    this.turnLimits.set(ch.id, limit);
+  }
+
   /**
    * The chat is out of turns: the teammate waits for you. One pause message per stop, with every teammate it held back,
    * so its Continue button wakes them all. A stop is the time since your last message.
@@ -747,7 +757,8 @@ export class Team {
     // Kept on the message, not only in `causes`: a restart in between still puts its answer in the right thread.
     const held = { id: agentId, ...(this.causes.has(`${ch.id}:${agentId}`) && { cause: this.causes.get(`${ch.id}:${agentId}`) }), seen: ch.lastSeen[agentId] ?? -1 };
     if (!p) {
-      this.post(ch, { author: "system", text: `Paused after ${MAX_TURNS_PER_USER_MESSAGE} turns. Reply to keep the team going.`, meta: { paused: { agents: [held], status: "pending" } } });
+      const limit = this.turnLimits.get(ch.id) ?? pauseAfterTurns();
+      this.post(ch, { author: "system", text: `Paused after ${limit} turn${limit === 1 ? "" : "s"}. Reply to keep the team going.`, meta: { paused: { agents: [held], status: "pending" } } });
       return;
     }
     const agents = p.meta!.paused!.agents;
@@ -786,7 +797,7 @@ export class Team {
     p.status = "continued";
     saveMessages(ch.id);
     this.emit({ type: "update", channelId: ch.id, message: msg });
-    this.turnsLeft.set(ch.id, MAX_TURNS_PER_USER_MESSAGE);
+    this.startCount(ch);
     for (const held of p.agents) {
       const a = typeof held === "string" ? { id: held } : held;
       // Only one still held: it has read nothing more since the pause (a turn here since, after a tool approval say,
@@ -799,7 +810,8 @@ export class Team {
   /** One turn of the teammate's chat session for this channel. False when there was nothing to do. */
   private start(ch: Channel, agentId: string): boolean {
     const key = `${ch.id}:${agentId}`;
-    const left = this.turnsLeft.get(ch.id) ?? 0;
+    // Off applies at once: a channel with no count yet (after a restart) mustn't pause either.
+    const left = pauseAfterTurns() === Infinity ? Infinity : (this.turnsLeft.get(ch.id) ?? 0);
     if (left <= 0) {
       this.setActivity(ch, agentId, null);
       this.hold(ch, agentId);

@@ -1,4 +1,4 @@
-// Continue on "Paused after 8 turns": the teammates the pause held back carry on, the turn count starts over, and the
+// Continue on "Paused after N turns": the teammates the pause held back carry on, the turn count starts over, and the
 // button can't be used twice, nor after you replied. Stub runs only (no `claude`). Run with `bun test`.
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

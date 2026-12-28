@@ -225,7 +225,10 @@ Jobs and memories stay.
   they don't need that person yet (Mozart still decides whether they're
   needed now). A woken teammate first checks it's really
   its turn; if not, it answers `(no reply)` and nothing is posted (chat-rules.md,
-  "Is it your turn?"). After 8 agent turns without you, the chat pauses.
+  "Is it your turn?"). After 8 agent turns without you, the chat pauses
+  and offers Continue. "Pause the chat after" on the settings page
+  (`pauseAfterTurns`) changes the number or turns the pause off; a new number
+  counts from your next message or Continue, Off applies at once.
 - **Job status updates:** every 5 minutes while a job runs
   (`HARMONIA_STATUS_MINUTES`), its teammate posts what's happening, what's
   done and what the job is waiting for. A one-shot Haiku call (`quickAnswer`

@@ -166,7 +166,7 @@ export const liveSettings = () => {
   }
 };
 
-type Spec = { type: "dir" | "string" | "bool" | "list"; live?: boolean; env?: string; hint: string };
+type Spec = { type: "dir" | "string" | "bool" | "list" | "turns"; live?: boolean; env?: string; hint: string };
 /** The documented keys. `live`: read again on every run (sandbox.ts), so a change needs no restart. */
 export const SETTING_SPECS: Record<string, Spec> = {
   teamAgentsDir: { type: "dir", env: "TEAM_AGENTS_DIR", hint: "The folder of the Claude Code project that holds the six chat sessions. Default: ~/TeamAgents." },
@@ -176,6 +176,7 @@ export const SETTING_SPECS: Record<string, Spec> = {
   protectedAllow: { type: "list", live: true, hint: "Folders macOS protects that teammates may use anyway, one per line (like ~/Downloads). Mac only." },
   protectedGuard: { type: "bool", live: true, hint: "On (the default): teammates can't open the folders macOS protects. Off turns that sandbox off. Mac only." },
   permissionMode: { type: "string", live: true, hint: "What a channel with no Permissions choice of its own gets: bypass (run everything without asking), acceptEdits (edit files freely, ask before commands) or ask (ask before edits and commands). Default: bypass where the sandbox is on, else acceptEdits." },
+  pauseAfterTurns: { type: "turns", live: true, hint: "How many turns teammates take after your message before the chat pauses and waits for you. Default: 8. Off: teammates can then keep waking each other, which uses tokens, until you stop them." },
   autoUpdate: { type: "bool", hint: "On (the default): Harmonia installs updates by itself at a quiet moment. Off: it only shows that one is there." },
   updateFrom: { type: "string", hint: "Where updates come from: release (the default: the repo's latest GitHub release) or source (the branch's latest commit, built here)." },
   updateBranch: { type: "string", hint: "With updateFrom source: the branch to follow. Default: the one the app was built from." },
@@ -185,6 +186,15 @@ export const SETTING_SPECS: Record<string, Spec> = {
   tunnelOn: { type: "bool", live: true, hint: "Set by the Tunnel button: on while you want the tunnel open, so it comes back by itself when Harmonia restarts or updates. Stopping the tunnel clears it." },
   voiceLanguages: { type: "list", hint: "The languages voice notes are heard in, one per line (like he-IL and en-US). Default: the Mac's preferred languages." },
 };
+
+/** A turn limit as settings.json takes it: a whole number from 1, or "off" for no pause. Anything else is undefined. */
+const turnLimit = (v: unknown): number | "off" | undefined => (v === "off" || (Number.isInteger(v) && (v as number) >= 1) ? (v as number | "off") : undefined);
+
+/** How many turns the team takes before the chat pauses (Infinity: never). Read from the file, so hand edits count too. */
+export function pauseAfterTurns(): number {
+  const v = turnLimit(liveSettings().pauseAfterTurns);
+  return v === "off" ? Infinity : (v ?? 8);
+}
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -224,6 +234,12 @@ export function saveSettings(body: any): { error: string } | { restart: string[]
       if (typeof v !== "boolean") return { error: `${key} must be true or false.` };
     } else if (spec.type === "list") {
       if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) return { error: `${key} must be a list of text.` };
+    } else if (spec.type === "turns") {
+      // The page's choices arrive as text: a number is written to the file as a number.
+      const n = turnLimit(typeof v === "string" && /^\d+$/.test(v) ? Number(v) : v);
+      if (n === undefined) return { error: `${key} must be a whole number from 1, or "off".` };
+      patch[key] = n;
+      continue;
     } else if (typeof v !== "string") return { error: `${key} must be text.` };
     if (spec.type === "dir" && !isDir(v as string)) return { error: `${key}: the folder ${v} doesn't exist.` };
     if (key === "updateFrom" && v !== "release" && v !== "source") return { error: `updateFrom must be "release" or "source".` };
