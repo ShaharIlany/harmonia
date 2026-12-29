@@ -24,7 +24,9 @@ nothing outside a temp folder is touched). No workflow runs them: run them yours
 (`HARMONIA_STUB=1`). The last line of a message picks a canned behaviour: `stub-slow`, `stub-react`, `stub-tools`,
 `stub-bubbles` or `stub-permission`; a word `job` starts a stub job, and `need a tool` makes a tool request.
 `start a job stub-permission: Write /a; Write /b; Bash ls` starts a job that is refused those tools, a card each,
-until you allow them. Nothing runs, so any tool's name will do.
+until you allow them. Nothing runs, so any tool's name will do. `stub-slow` in a job's
+message makes the job last about 20 seconds, and with `stub-deaf` it ignores "Heading out".
+`stub-open` makes a job answer and then stay open, as with a dev server it left running, `stub-wait` the same with tests it waits for, and `stub-fail` makes it fail.
 
 ## Trying a change before it's merged
 
@@ -82,6 +84,8 @@ under Mozart in [How it behaves](behaviour.md). It starts real `claude` runs, on
 | `updates.ts` | Over-the-air updates: check for a release (or commits), get it in the background, swap in when idle |
 | `tool-catalog.ts` | The tools a teammate can ask for (`request_tool`) and their allowlist names |
 | `team.ts` | The `Team` class: routing, the chat-session queue, chat turns, jobs, status updates, restarts, the turn limit |
+| `runs.ts` | A note of each `claude` run (`claude-runs/` in the data folder), and stopping the ones a killed server left behind |
+| `heading-out.ts` | "Heading out": the list of what stopped (`heading-out.json`), and the words the teammates get |
 | `lines.ts` | How messages are written for the teammates: a message as a line, the catch-up, reports cut for the channel, bubbles |
 | `prompts.ts` | The chat and job system prompts from the rule templates, the team rules file, session titles, the job brief |
 | `eta.ts` | Status-update timing: the wait before the next one, when to skip, the ETA a job gave and its overrun |
@@ -96,7 +100,7 @@ under Mozart in [How it behaves](behaviour.md). It starts real `claude` runs, on
 | `attachments.ts` | Files on messages: where they're kept, their limits, uploads waiting for their message, the lines the teammates read |
 | `slack.ts` | The Slack bridge: the app's manifest, the tokens in the Keychain, pairing, your DM and linked channels both ways, files both ways, the teammates' names and emoji (and their own Slack apps), threads, reactions, ⚠️ feedback, buttons on requests, typing messages, `new channel`, `status`, `archive` and `project` (a new channel's project list), a Slack channel for every channel here. The code outside the `SlackBridge` class is in `slack/` (manifests, tokens, text, commands, emoji, blocks, types) |
 | `slack-socket.ts` | Slack Socket Mode and the Web API without the SDK: the WebSocket, acks, refreshes, rate limits |
-| `public/` | The web UI (`app.js` chat and sessions, `agent-page.js` settings, `slack-page.js` Slack; `plan-usage.js`, `notifications.js`, `picture-viewer.js` and `feedback.js` are parts of the chat moved out of `app.js`) |
+| `public/` | The web UI (`app.js` chat and sessions, `agent-page.js` settings, `slack-page.js` Slack; `plan-usage.js`, `notifications.js`, `picture-viewer.js`, `feedback.js` and `heading-out.js` are parts of the chat moved out of `app.js`) |
 | `server.ts` | The HTTP and WebSocket API, and the static files |
 | `setup.ts` | The Setup check (what's missing before the team can work) and the settings page's reading and saving of `settings.json` |
 | `usage.ts` | The usage ledger: one line per Claude run in `usage.jsonl`, for the Usage page |

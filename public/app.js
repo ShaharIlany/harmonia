@@ -333,6 +333,8 @@
 
   function msgHtml(m, prev) {
     if (m.author === "system") {
+      // Several lines: what stopped while you were heading out (listMessage in heading-out.ts).
+      if (m.text.includes("\n")) return `<div class="msg sys" data-id="${m.id}"><div class="md text" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}</div></div>`;
       // A pause after too many handoffs: Continue wakes the teammates it held back, like a reply would.
       const p = m.meta && m.meta.paused;
       const go = p ? (p.status === "pending" ? ` <button class="btn default sm" data-continue="${m.id}">Continue</button>` : ` <button class="btn" disabled>${p.status === "replied" ? "You replied" : "Continued"}</button>`) : "";
@@ -1015,7 +1017,7 @@
     const r = e.target.closest("[data-retry]");
     if (r) {
       r.disabled = true;
-      return api(`/api/channels/${S.current}/retry`, { messageId: r.dataset.retry }).catch((err) => toast(err.message));
+      return api(`/api/channels/${S.current}/retry`, { messageId: r.dataset.retry }).catch((err) => ((r.disabled = false), toast(err.message)));
     }
     cardClick(e);
   });
@@ -1461,7 +1463,7 @@
     store.set("harmonia:standby", "");
     showView("channel");
     const c = currentChannel();
-    $("input").placeholder = `Message ${chLabel(c)}`;
+    $("input").placeholder = window.HeadingOut.placeholder(c);
     renderSubtitle();
     renderStatus();
     renderTask();
@@ -2123,7 +2125,10 @@
   }
 
   function onEvent(e) {
-    if (e.type === "message") {
+    if (e.type === "headingOut") {
+      S.headingOut = e.headingOut;
+      window.HeadingOut.render();
+    } else if (e.type === "message") {
       const m = e.message;
       // A chat that isn't loaded yet stays so: openChannel fetches the whole of it.
       const list = S.msgs[e.channelId];
@@ -2250,6 +2255,7 @@
     S.models = st.models;
     S.efforts = st.efforts;
     S.sessions = st.sessions;
+    S.headingOut = st.headingOut;
     window.TEAM_TASK_BASE = st.clickupWorkspace ? `https://app.clickup.com/t/${st.clickupWorkspace}/` : "";
     window.TEAM_TASK_PREFIX = st.clickupTaskPrefix || "";
     S.defaultPermissionMode = st.defaultPermissionMode;
@@ -2283,15 +2289,18 @@
     const last = S.channels.some((c) => c.id === saved) ? saved : (live[0] || S.channels[0]).id;
     if (store.get("harmonia:standby")) (S.current = last), closeChannel();
     else await openChannel(last);
+    window.HeadingOut.render();
     refreshCli();
     // Something Harmonia needs is missing: open the page that says what.
     api("/api/setup").then((r) => r.checks.some((c) => !c.ok && !c.info) && openSetup()).catch(() => {});
   }
 
   // Shared with agent-page.js.
-  window.TeamApp = { onLeave, askUnsaved, S, $, api, esc, byId, ago, toast, openChannel, openDm, chLabel, seen, openMenu, openAgentSession, currentChannel, kTok, STATUS, setSlack, renderSlackStatus, store, muted, fileUrl, INLINE_IMAGE, fileAction, quoteHtml, replyTextOf, chLabel };
+  window.TeamApp = { start: () => boot().then(connect), onLeave, askUnsaved, S, $, api, esc, byId, ago, toast, openChannel, openDm, chLabel, seen, openMenu, openAgentSession, currentChannel, kTok, STATUS, setSlack, renderSlackStatus, store, muted, fileUrl, INLINE_IMAGE, fileAction, quoteHtml, replyTextOf, chLabel };
 
-  boot().then(connect);
+  // heading-out.js puts the real one here. Without that file the chat still has to open and connect.
+  window.HeadingOut = { render() {}, placeholder: (c) => `Message ${chLabel(c)}` };
+
   window.addEventListener("resize", autosize);
   setInterval(() => (S.view === "channel" && renderSessions(), window.PlanUsage.render()), 60_000); // keep "x min ago" and the pace marker fresh
   setInterval(() => !document.hidden && window.PlanUsage.refresh(), 5 * 60_000); // your other Claude use moves it too

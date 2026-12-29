@@ -4,10 +4,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { STUB_PROJECTS, projectSlug } from "./projects";
 import { USER_NAME } from "./roster";
+import { OUT_NOTE, SAVE_PROMPT } from "./heading-out";
 import { setting } from "./env";
 import { guarded, PROTECTED_NOTE } from "./sandbox";
 import { recordResult, runCost, type RunKind, type RunRecord } from "./usage";
 import { stopProcessTree } from "./platform";
+import { endLeftovers, hasLeftover, leftoverPids, noteRun } from "./runs";
 
 // Stopping a run and what it started is platform work, so it lives in platform.ts.
 export const stopTree = stopProcessTree;
@@ -27,6 +29,7 @@ export type RunResult = {
   firstInput?: number; // input size of the run's first API call: what it carries before it has done anything
   denials: Denial[];
   answered?: boolean; // it gave its answer, even if it was stopped or closed after that
+  last?: string; // the last of its answers: `text` has them all
   /**
    * It ended a turn well, but another one (for a message, or a background task that ended) didn't end in a good result:
    * the errors those turns gave, how the run itself ended if that was in the middle of one, the ids of the messages it
@@ -52,15 +55,18 @@ export type RunOptions = {
   /**
    * It gave its answer, and these background tasks it started are still running (claude -p doesn't exit until they
    * end); Harmonia closes it at closesAt if they still are. Called again with undefined if one of them wakes it for
-   * another turn.
+   * another turn. `goesOn`: one of them has a timeout, so it ends by itself (tests, a build) and the run then goes on.
    */
-  onAnswered?: (leftRunning: string[] | undefined, closesAt?: number) => void;
+  onAnswered?: (leftRunning: string[] | undefined, closesAt?: number, goesOn?: boolean) => void;
   /**
    * Keeps stdin open until the run's answer, so Run.send can add messages while it works; called with a message's id
    * when the session has read it. Without this, the prompt is all the run ever gets.
    */
   onMessageRead?: (id: string) => void;
   onPromptRead?: () => void; // with onMessageRead: the session has read the prompt
+  /** Called once if, after `stuckAfter` ms, it still can't start: these processes, from before Harmonia closed, may be at work on its session. */
+  onStuck?: (pids: number[]) => void;
+  stuckAfter?: number;
   /** A chat turn: no agent file and no built-in tools, only the MCP servers in mcpConfig. */
   chat?: { model: string; effort: string; mcpConfig: string; tools?: string[] };
   ephemeral?: boolean; // don't save the session (dry runs)
@@ -259,7 +265,32 @@ export function defaultCompactWindow(kind: keyof typeof COMPACT_WINDOW): string 
 
 export function runAgent(o: RunOptions): Run {
   if (setting("STUB")) return stubRun(o);
+  return o.resume && hasLeftover(o.sessionId) ? afterLeftovers(o) : startRun(o);
+}
 
+/** A run whose session a killed server may still have at work: it starts once that one is certainly gone. */
+function afterLeftovers(o: RunOptions): Run {
+  let run: Run | undefined;
+  let stopped = false;
+  let told = false;
+  const since = Date.now();
+  const done = (async (): Promise<RunResult> => {
+    for (let first = true; !stopped && !(await endLeftovers([o.sessionId])); first = false) {
+      if (first) o.onActivity("waiting: its run from before Harmonia closed may still be going");
+      if (!told && !stopped && Date.now() - since >= (o.stuckAfter ?? 60_000)) {
+        told = true;
+        o.onStuck?.(leftoverPids(o.sessionId));
+      }
+      await Bun.sleep(2000);
+    }
+    if (stopped) return { text: "Stopped before it started.", sessionId: o.sessionId, isError: true, denials: [] };
+    run = startRun(o);
+    return run.done;
+  })();
+  return { done, send: (id, text) => run?.send(id, text) ?? false, stop: () => ((stopped = true), run?.stop()) };
+}
+
+function startRun(o: RunOptions): Run {
   const sessionId = o.sessionId;
   // A chat turn runs as an inline agent: the chat prompt, and the teammate's own tools (minus file edits) plus the
   // job tools. The definition is the same every turn, so the cached prefix holds.
@@ -306,6 +337,7 @@ export function runAgent(o: RunOptions): Run {
     stdout: "pipe",
     stderr: "pipe",
   });
+  void proc.exited.then(noteRun(proc.pid, sessionId));
   const stdin = typeof proc.stdin === "object" ? proc.stdin : undefined;
   const unread = new Set<string>(); // messages sent and not read yet
   let open = !!stdin;
@@ -344,6 +376,7 @@ export function runAgent(o: RunOptions): Run {
     let midTurn = false; // a turn has started, and its result isn't in
     let turnError: string | undefined; // the last turn's, when it ended in an error
     let readThisTurn: string[] = []; // messages read since the last result
+    let last = ""; // the last answer
     let good = false; // a turn ended in a good result, even one without text
     // The turns with the prompt or a message that ended in an error, whatever came after.
     const failed = { errors: [] as string[], messages: [] as string[], prompt: false };
@@ -420,7 +453,10 @@ export function runAgent(o: RunOptions): Run {
           final = ev;
           midTurn = false;
           const text = String(ev.result ?? "").trim();
-          if (text && !ev.is_error && !answers.includes(text)) answers.push(text);
+          if (text && !ev.is_error) {
+            last = text;
+            if (!answers.includes(text)) answers.push(text);
+          }
           turnError = ev.is_error ? text || (ev.errors ?? []).join("\n") || String(ev.subtype ?? "error") : undefined;
           if (!ev.is_error) good = true;
           else if (firstResult || readThisTurn.length) {
@@ -443,7 +479,7 @@ export function runAgent(o: RunOptions): Run {
             closedAfter = wait;
             stopTree(proc);
           }, wait);
-          if (!unread.size) o.onAnswered?.(running, Date.now() + wait);
+          if (!unread.size) o.onAnswered?.(running, Date.now() + wait, tasks.some((t) => stopsAt.has(t.id)));
         }
       }
     }
@@ -472,6 +508,7 @@ export function runAgent(o: RunOptions): Run {
       firstInput,
       denials: [...denials.values()],
       answered: answers.length > 0,
+      ...(last && { last }),
       ...(cutOff && { cutOff }),
       ...(leftRunning && { leftRunning, closedAfter }),
     };
@@ -482,9 +519,10 @@ export function runAgent(o: RunOptions): Run {
 
 /**
  * A stub job's session file, in Claude Code's format and place (under the stub's own projects folder), a step at a time,
- * so the transcript panel has something to follow. "stub-slow" in the brief makes it 30 steps, about 20 seconds.
+ * so the transcript panel has something to follow. "stub-slow" in the brief makes it 30 steps, about 20 seconds. True
+ * when it stopped because you're heading out; with "stub-deaf" in the brief it never reads that request.
  */
-async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { id: string; text: string }[]) {
+async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { id: string; text: string }[]): Promise<boolean> {
   const dir = join(STUB_PROJECTS, projectSlug(o.cwd));
   const file = join(dir, `${o.sessionId}.jsonl`);
   const subs = join(dir, o.sessionId, "subagents");
@@ -498,9 +536,11 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { 
     await Bun.sleep(i === 1 ? 300 : 650);
     if (i === 1 && !stopped()) o.onPromptRead?.();
     for (const m of stopped() ? [] : inbox.splice(0)) {
+      if (m.text === SAVE_PROMPT && /stub-deaf/.test(o.prompt)) continue;
       // As Claude Code saves a message that arrives mid-turn.
       put(file, JSON.stringify({ type: "attachment", timestamp: new Date().toISOString(), attachment: { type: "queued_command", commandMode: "prompt", prompt: m.text } }) + "\n");
       o.onMessageRead?.(m.id);
+      if (m.text === SAVE_PROMPT) return true;
     }
     put(file, line("assistant", [{ type: "text", text: `step ${i}: looking at **README.md** and running a command.` }]));
     put(file, line("assistant", [{ type: "tool_use", id: `toolu_${i}`, name: "Bash", input: { command: `git log -n ${i}` } }]));
@@ -518,6 +558,7 @@ async function writeStubSession(o: RunOptions, stopped: () => boolean, inbox: { 
     }
   }
   put(file, line("assistant", [{ type: "text", text: "done: nothing to change." }]));
+  return false;
 }
 
 /** What a stub job was refused ("stub-permission: Write /a; Bash ls"), by session: it's refused that again until it's allowed. */
@@ -533,13 +574,38 @@ function stubRun(o: RunOptions): Run {
     // "stub-slow": a hold-on line, then a tool call, then 4 s of work, so the line shows.
     if (/stub-slow/.test(lastLine)) (o.onText?.("checking"), o.onTool?.("Bash", { command: "git log" }), await Bun.sleep(4000));
     o.onActivity("Read: README.md");
-    if (!o.chat && !o.mode && !o.ephemeral) await writeStubSession(o, () => stopped, inbox);
+    let saved = false;
+    if (!o.chat && !o.mode && !o.ephemeral) saved = await writeStubSession(o, () => stopped, inbox);
     else await Bun.sleep(900);
     working = false;
     o.onActivity("Bash: git status");
     await Bun.sleep(900);
     const base = { sessionId: o.sessionId, isError: false, cost: 0.004, tokens: 21000, inputTotal: 20800, cacheRead: o.resume ? 20000 : 0, context: 21000 };
     if (stopped) return { ...base, text: "(stopped)", denials: [] };
+    const asks = lastLine.match(/stub-permission: (.+)/)?.[1];
+    if (asks && !o.chat) {
+      const denials = new Map<string, Denial>();
+      for (const a of asks.split(";")) {
+        const [tool, ...rest] = a.trim().split(" ");
+        addDenial(denials, tool, { command: rest.join(" ") });
+      }
+      stubRefused.set(o.sessionId, [...denials.values()]);
+    }
+    const refused = (stubRefused.get(o.sessionId) ?? []).filter((d) => !o.allowedTools.includes(d.rule));
+    if (!o.chat && /stub-fail/.test(o.prompt)) return { ...base, isError: true, text: "(stub) The connection dropped.", denials: [] };
+    if (saved && /stub-report-heading/.test(o.prompt)) return { ...base, text: "PAUSED\nOne step left.\n\n## FINISHED\nThe first step.", denials: [] };
+    if (saved) return { ...base, text: "PAUSED\n(stub) Done: read the README and the log. Left: the change itself. Nothing is half done.", denials: refused };
+    // "stub-open": the job has answered, and a dev server it started keeps it open until it's stopped. "stub-wait": what
+    // it started are tests, and it goes on once they end.
+    const waits = /stub-wait/.test(o.prompt);
+    if (!o.chat && (waits || /stub-open/.test(o.prompt))) {
+      const text = waits ? "(stub) The tests are running. I'll report when they're done." : "(stub) All done, and the server is up.";
+      o.onText?.(text);
+      o.onAnswered?.([waits ? "bun test" : "bun dev"], Date.now() + LINGER_MS, waits);
+      while (!stopped) await Bun.sleep(50);
+      return { ...base, text, answered: true, denials: [] };
+    }
+    if (o.chat && o.prompt.includes(OUT_NOTE)) return { ...base, text: "(stub) Noted. I'll start nothing now.", denials: [] };
     if (o.chat && lastLine.includes("(event)") && /finished|failed/.test(lastLine))
       return { ...base, text: "(stub) The job is done. Report's in the card above.", denials: [] };
     if (/stub-react/.test(lastLine)) return { ...base, text: "👍", denials: [] };
@@ -555,16 +621,6 @@ function stubRun(o: RunOptions): Run {
     }
     if (/stub-bubbles/.test(lastLine)) return { ...base, text: "found it\n---\n`paths.ts:36` defaults to the home folder\n---\nwant me to change it?", denials: [] };
     if (o.chat && /\bjob\b/i.test(lastLine)) return { ...base, text: "(stub) On it, I started a job.", denials: [] };
-    const asks = lastLine.match(/stub-permission: (.+)/)?.[1];
-    if (asks && !o.chat) {
-      const denials = new Map<string, Denial>();
-      for (const a of asks.split(";")) {
-        const [tool, ...rest] = a.trim().split(" ");
-        addDenial(denials, tool, { command: rest.join(" ") });
-      }
-      stubRefused.set(o.sessionId, [...denials.values()]);
-    }
-    const refused = (stubRefused.get(o.sessionId) ?? []).filter((d) => !o.allowedTools.includes(d.rule));
     if (refused.length) return { ...base, text: `(stub) I was refused ${refused.map((d) => d.summary).join(", ")}. Can I?`, denials: refused };
     if (/stub-permission/.test(lastLine) && !asks && !o.allowedTools.length)
       return { ...base, text: "I need to run the tests for this, can I?", denials: [{ tool: "Bash", rule: "Bash(bun test)", summary: "Bash: bun test" }] };

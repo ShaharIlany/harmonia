@@ -19,8 +19,8 @@
 // What's kept apart: the data folder (channels, messages, sessions, settings), the port, and the git worktree (the
 // branch is checked out in its own folder, so your checkout isn't touched). What isn't copied: slack.json and
 // slack-secrets.json (so the candidate can't join your Slack: Socket Mode would split your messages between the two),
-// resume.json (so it doesn't rerun your jobs), the Claude session ids of the teammates and Mozart (so it doesn't write
-// into your live sessions), and the update source and downloads.
+// resume.json and heading-out.json (so it doesn't rerun your jobs), claude-runs (the processes your Harmonia started), the Claude session ids of the teammates and Mozart
+// (so it doesn't write into your live sessions), and the update source and downloads.
 //
 // What can't be kept apart: the teammates' agent files and memories live in ~/.claude (agents.ts), a channel's
 // working folder is your real folder, and a job that continues an old one resumes its real session. The candidate's
@@ -38,7 +38,7 @@ const HERE = import.meta.dir;
 const ROOT = process.env.HARMONIA_CANDIDATES ?? join(homedir(), ".harmonia-candidates");
 const CLAUDE_HOME = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"));
 const AGENT_DIRS = ["agents", "agent-memory"]; // under CLAUDE_HOME: agents.ts's AGENTS_DIR and MEMORY_ROOT
-const SKIP_DATA = ["slack.json", "slack-secrets.json", "resume.json", "chat-sessions.json", "source", "previous", "download", "update.log"];
+const SKIP_DATA = ["slack.json", "slack-secrets.json", "resume.json", "heading-out.json", "claude-runs", "chat-sessions.json", "source", "previous", "download", "update.log"];
 const FIRST_PORT = 4749;
 
 /** The installed app's data folder, as paths.ts finds it. */

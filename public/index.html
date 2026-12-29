@@ -24,6 +24,7 @@
   <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"/></symbol>
   <symbol id="i-at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5M21 12H9M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-checks" viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5M22 10l-7.5 7.5L13 16"/></symbol>
@@ -63,6 +64,9 @@
         <svg class="mark" aria-hidden="true"><use href="#i-lyre"/></svg>
         <span class="name">Harmonia</span>
         <span class="badge" id="stub-badge" hidden>stub</span>
+        <button type="button" class="btn ghost icon sm" id="out-btn" aria-label="Heading out" aria-pressed="false">
+          <svg class="i"><use href="#i-out"/></svg>
+        </button>
         <button type="button" class="btn ghost icon sm" id="theme-btn" title="Theme" aria-label="Theme" aria-haspopup="menu">
           <svg class="i sun-ic"><use href="#i-sun"/></svg><svg class="i moon-ic"><use href="#i-moon"/></svg>
         </button>
@@ -96,6 +100,11 @@
         </div>
       </div>
     </aside>
+
+    <!-- Heading out, over whichever view is open -->
+    <div class="out-bar" id="out-bar" role="status" hidden>
+      <button type="button" id="out-open" title="Show what stopped" aria-haspopup="dialog"><svg class="i sm" aria-hidden="true"><use href="#i-out"/></svg><span id="out-text"></span><svg class="i xs" aria-hidden="true"><use href="#i-right"/></svg></button>
+    </div>
 
     <!-- Channel view -->
     <main class="main" id="channel-view">
@@ -202,6 +211,25 @@
     </form>
   </dialog>
 
+  <dialog id="out-dialog" aria-labelledby="out-title">
+    <form method="dialog">
+      <h2 id="out-title">Heading out</h2>
+      <p class="hint" id="out-hint"></p>
+      <ul class="out-list" id="out-list"></ul>
+      <p class="hint" id="out-saving" hidden></p>
+      <p class="error" id="out-error" role="alert"></p>
+      <div class="out-foot" id="out-foot">
+        <button type="button" class="btn default" id="out-resume">Resume everything</button>
+        <div class="out-send" id="out-send-row">
+          <button type="button" class="btn outline" id="out-send">Send the list to</button>
+          <select id="out-agent" aria-label="Who gets the list"></select>
+        </div>
+        <span class="spacer"></span>
+        <button value="close" class="btn ghost">Close</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="feedback-dialog">
     <form method="dialog" id="feedback-form" autocomplete="off">
       <h2 id="feedback-title">Feedback</h2>
@@ -278,5 +306,9 @@
   <script src="/slack-page.js"></script>
   <script src="/usage-page.js"></script>
   <script src="/setup-page.js"></script>
+  <!-- Here and not in app.js: starting up uses the files above, and the server can answer before they have run. -->
+  <script>TeamApp.start()</script>
+  <!-- After the start, so the chat doesn't wait for it. -->
+  <script src="/heading-out.js"></script>
 </body>
 </html>

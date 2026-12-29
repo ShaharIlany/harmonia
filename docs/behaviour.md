@@ -229,6 +229,55 @@ Jobs and memories stay.
   and offers Continue. "Pause the chat after" on the settings page
   (`pauseAfterTurns`) changes the number or turns the pause off; a new number
   counts from your next message or Continue, Off applies at once.
+- **Heading out:** the button beside the theme button is for when you leave,
+  go to sleep or restart the Mac. Running jobs are asked to stop at a safe
+  point, leave their files as they are and report what's done and what's
+  left; it approves nothing, so nobody commits or sends because of it. A reply
+  that's being written gets to finish, and messages and reports a teammate
+  hadn't got to wait, also one Mozart was still choosing someone for. A job
+  that had already answered, but still had something running (tests, a dev server,
+  a subagent), is closed. Nobody can tell whether it was waiting for that, so the
+  list says "May not be finished" and what was running: tick **Continue it when
+  you're back**, or it stays as it is. Its teammate gets the report either way.
+  A bar at the top counts them ("Heading out: 3 of 5 stopped, 2 still saving")
+  and turns green when it's safe to close. It shows on every page: a chat, no
+  chat open, a teammate's page, Slack, usage and settings. After 5 minutes
+  whoever is left is stopped, with the last known step in the list.
+  Click the bar for the list: chat, teammate, what stopped, where it was, or
+  that it failed.
+  - While it's on, you can write as usual, and the teammates answer briefly.
+    No job starts or goes on, whoever asks (a teammate, a card, Try again,
+    Slack, MCP). Allow on a card is kept, and the job goes on with it later.
+  - It stays on until you turn it off, also after a restart, an update or a few
+    days: the list is `heading-out.json` in the data folder, written as each
+    one reports. If it can't be written (a full disk), the bar says so in red
+    and Harmonia keeps trying. If it can't be read at the next start, the bar
+    says that too, keeps the lines that still make sense, and a copy stays
+    beside it (`heading-out.json.corrupt-…`).
+  - A job that was refused a tool before it paused shows its Allow / Deny card
+    as usual. Resumed without an answer, it goes on without that tool.
+  - **Resume everything** continues each job in its own chat and session, and
+    wakes whoever was cut off or had messages waiting. If the app closes
+    halfway, or in the first 10 seconds after, what was still going comes back in
+    the list. An archived chat, or a chat or teammate that's gone, is left out,
+    and the list says so.
+  - A job stopped before it had read what it was told (it was still waiting for an
+    old run, say) is told that again, instead of only to continue. It may have begun
+    after all, if Harmonia was killed right then, so it's told to check what's done
+    or sent first.
+  - If Harmonia was killed, the `claude` runs it left behind on these sessions
+    are stopped at the next start: only processes it noted itself (`claude-runs/` in
+    the data folder) whose start time still matches. One it can't be sure of is
+    left alone, and its job or teammate waits until that run is gone. After a minute
+    the chat says so, with the process number and what to do (not in Slack, if the
+    chat is linked).
+    With Heading out off it's the same after a crash: continuing a session stops
+    its old run first.
+    What an old run had started itself (its dev server, say) can stay up if the run
+    had to be killed by force.
+  - **Send the list to …** resumes nothing: the teammate you pick gets the list
+    in your DM with it, and is the pick next time (Emily at first). The list is
+    cleared only once that message is saved.
 - **Job status updates:** every 5 minutes while a job runs
   (`HARMONIA_STATUS_MINUTES`), its teammate posts what's happening, what's
   done and what the job is waiting for. A one-shot Haiku call (`quickAnswer`

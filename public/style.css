@@ -166,9 +166,10 @@ button.avatar { cursor: pointer; }
 .msg, .mention, .job, .sess, .ask, .row.person, .reply-quote, .tag { --t: var(--c, var(--muted-foreground)); }
 
 /* ===================== Layout ===================== */
-.app { display: grid; grid-template-columns: 272px 1fr; height: 100vh; height: 100dvh; }
-.sidebar { background: var(--sidebar); border-inline-end: 1px solid var(--sidebar-border); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The rows: the "Heading out" bar, when it is on, and the open view under it. */
+.app { display: grid; grid-template: auto minmax(0, 1fr) / 272px minmax(0, 1fr); height: 100vh; height: 100dvh; }
+.sidebar { grid-row: 1 / -1; background: var(--sidebar); border-inline-end: 1px solid var(--sidebar-border); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.main { grid-row: 2; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ch-body { flex: 1; display: flex; min-height: 0; }
 .conversation { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
 .panel { width: 300px; flex: none; border-inline-start: 1px solid var(--border); background: var(--sidebar); display: flex; flex-direction: column; min-height: 0; }
@@ -365,7 +366,8 @@ button.avatar { cursor: pointer; }
 .ticks { display: inline-flex; }
 .ticks.read { color: var(--info); }
 .msg.sys { display: flex; justify-content: center; margin: 12px 0 2px; }
-.msg.sys span { font-size: 12px; color: var(--muted-foreground); text-align: center; max-width: 80%; }
+.msg.sys > span { font-size: 12px; color: var(--muted-foreground); text-align: center; max-width: 80%; }
+.msg.sys .md { max-width: 80%; font-size: 13px; color: var(--muted-foreground); } /* several lines: the "Heading out" list */
 /* The message actions sit beside the bubble, on its outer side, level with its first line, so they never cover the
    text or a job's status. Bubbles leave room for them, and the whole row keeps them open while the mouse crosses over. */
 .m-col { --act-room: 124px; }
@@ -546,6 +548,36 @@ details.report .md { margin-top: 8px; padding: 10px 12px; border-radius: 8px; ba
 .mention-pop button.sel, .mention-pop button:hover { background: var(--accent); }
 .mp-av { --t: var(--c); width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: color-mix(in oklch, var(--t) 18%, var(--background)); }
 .mp-role { margin-inline-start: auto; font-size: 12px; color: var(--muted-foreground); }
+/* Heading out: the button, the bar over every view, the list and the composer's edge */
+#out-btn[aria-pressed="true"], #out-btn[aria-pressed="true"]:hover { background: var(--warning); color: #1b1300; }
+/* oklab: in oklch the grey background's hue turns the green pink */
+.out-bar { --c: var(--warning); border-bottom: 1px solid color-mix(in oklab, var(--c) 45%, transparent); background: color-mix(in oklab, var(--c) 18%, var(--background)); }
+.out-bar.ok { --c: var(--success); }
+.out-bar.bad { --c: var(--destructive); }
+.out-bar button { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 16px; border: 0; background: none; font-size: 13px; font-weight: 500; cursor: pointer; }
+.out-bar button:hover { background: color-mix(in oklab, var(--c) 12%, transparent); }
+.out-bar button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.heading-out .composer, .heading-out .composer:focus-within { border-color: color-mix(in oklab, var(--warning) 85%, var(--foreground)); }
+#out-dialog { width: min(620px, calc(100vw - 32px)); }
+.out-list { list-style: none; margin: 0; padding: 0; max-height: min(52vh, 460px); overflow-y: auto; }
+.out-list:empty { display: none; }
+.out-list li { padding: 10px 4px; border-top: 1px solid var(--border); font-size: 13px; overflow-wrap: anywhere; }
+.out-top { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.out-chat { padding: 0; border: 0; background: none; font-weight: 600; text-align: start; }
+button.out-chat { cursor: pointer; }
+button.out-chat:hover { text-decoration: underline; }
+.out-who { flex: 1; color: var(--muted-foreground); }
+.out-what { margin-top: 2px; }
+.out-where { margin-top: 2px; color: var(--muted-foreground); white-space: pre-wrap; }
+.out-continue { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin-top: 6px; font-weight: 400; cursor: pointer; }
+.out-where summary { cursor: pointer; }
+.out-where details[open] summary { font-size: 0; }
+.out-where details[open] summary::after { content: "Show less"; font-size: 12.5px; }
+.out-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.out-foot .spacer { flex: 1; }
+.out-send { display: flex; align-items: center; gap: 6px; }
+.out-send select { height: 32px; padding: 0 8px; border: 1px solid var(--input); border-radius: 8px; background: var(--background); font-size: 13px; }
+
 .archived-bar { display: flex; align-items: center; justify-content: center; gap: 16px; margin: 0 max(24px, calc((100% - 772px) / 2)) 16px; padding: 10px 14px; border: 1px dashed var(--border);
   border-radius: 12px; color: var(--muted-foreground); font-size: 13px; flex: none; }
 .drop-zone { position: absolute; inset: 8px; z-index: 6; display: grid; place-items: center; pointer-events: none; border: 2px dashed var(--ring); border-radius: 14px;
@@ -851,13 +883,14 @@ a.btn { text-decoration: none; }
 
 /* ===================== Narrow windows ===================== */
 @media (max-width: 1100px) {
-  .panel { position: fixed; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 9; box-shadow: var(--shadow-md); }
+  .panel { position: absolute; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 9; box-shadow: var(--shadow-md); }
   .panel.asks { width: min(400px, 92vw); }
   .panel.transcript { width: min(480px, 96vw); }
 }
 @media (max-width: 760px) {
-  .app { grid-template-columns: 1fr; }
-  .sidebar { position: fixed; inset: 0 auto 0 0; width: 88vw; max-width: 320px; z-index: 10; transform: translateX(-100%); transition: transform .2s ease; }
+  .app { position: relative; grid-template-columns: minmax(0, 1fr); }
+  /* Over the page but under the Heading out bar: the list opens by itself on standby, and the bar must stay readable. */
+  .sidebar { position: absolute; grid-area: 2 / 1; inset: 0 auto 0 0; width: 88vw; max-width: 320px; z-index: 10; transform: translateX(-100%); transition: transform .2s ease; }
   .app.nav-open .sidebar { transform: none; box-shadow: var(--shadow-md); }
   .menu-btn { display: inline-flex !important; }
   .usage-mini { display: flex; flex-direction: column; gap: 0; font-size: 11px; line-height: 1.3; }
