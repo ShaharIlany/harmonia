@@ -321,6 +321,13 @@ Jobs and memories stay.
   per browser. A muted channel still notifies you when a teammate needs your OK.
   A message's hover buttons (react, reply, feedback, ⋯) sit beside it, never over
   its text. Esc or × closes the side panel (Sessions or Waiting on you).
+- **Long chats:** only the last 100 messages of a chat are drawn, so a chat with
+  thousands stays as fast as a short one. Older ones are added above as you
+  scroll up, without moving what you're reading, and when you jump to one. Back
+  at the end they're taken off again, except from a message you opened, selected
+  text in or are focused on. In a browser, ⌘F (Ctrl+F) draws the whole chat
+  first, so the browser's find sees all of it; its menu's Find only sees what's
+  drawn. The Mac app has no find.
 - **No chat open:** Esc first cancels what's open, one thing a press (the @
   picker, a menu or dialog, a reply, the transcript, the side panel). A side
   panel docked beside the chat is left as it is, unless the focus is in it: only
