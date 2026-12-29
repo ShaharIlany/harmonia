@@ -323,8 +323,9 @@ Jobs and memories stay.
   its text. Esc or × closes the side panel (Sessions or Waiting on you).
 - **Long chats:** only the last 100 messages of a chat are drawn, so a chat with
   thousands stays as fast as a short one. Older ones are added above as you
-  scroll up, without moving what you're reading, and when you jump to one. Back
-  at the end they're taken off again, except from a message you opened, selected
+  scroll up, without moving what you're reading (also when a picture above it
+  loads late), and when you jump to one. Home and End (⌘↑ and ⌘↓ on a Mac) go to
+  the chat's first and last message. Back at the end they're taken off again, except from a message you opened, selected
   text in or are focused on. In a browser, ⌘F (Ctrl+F) draws the whole chat
   first, so the browser's find sees all of it; its menu's Find only sees what's
   drawn. The Mac app has no find.

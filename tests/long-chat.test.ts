@@ -23,7 +23,9 @@ let chrome: ReturnType<typeof Bun.spawn> | undefined;
 
 /** A data folder with one made-up chat: long and short messages, job cards with reports, days, and a picture on disk. */
 function seed(data: string) {
-  const CH = "long-000001", COUNT = 2000, end = Date.now() - 3600e3;
+  const CH = "long-000001", COUNT = 2000;
+  // Message 1781, a job card, is the first of its day: a minute after midnight, two days ago.
+  const end = new Date().setUTCHours(0, 1, 0, 0) - 48 * 3600e3 + (COUNT - 1781) * 600e3;
   const jobs: any[] = [];
   const messages = Array.from({ length: COUNT }, (_, i) => {
     const m = { id: `m${i}`, ts: end - (COUNT - i) * 600e3, author: ["leo", "elliot", "user", "murphy"][i % 4], kind: "text", text: `Message ${i}. ${"Some words to read. ".repeat((i * 7) % 40)}`, meta: {} as any };
@@ -58,7 +60,7 @@ beforeAll(async () => {
   debug = port();
   base = `http://127.0.0.1:${p}`;
   server = Bun.spawn([process.execPath, "server.ts"], { cwd: ROOT, stdout: "ignore", stderr: "ignore", env: { ...process.env, PORT: String(p), HARMONIA_STUB: "1", HARMONIA_USER: "Alex", HARMONIA_DATA: join(tmp, "data"), HOME: join(tmp, "home"), USERPROFILE: join(tmp, "home") } });
-  chrome = Bun.spawn([CHROME, "--headless=new", "--no-sandbox", "--use-mock-keychain", "--disable-gpu", `--remote-debugging-port=${debug}`, `--user-data-dir=${join(tmp, "profile")}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
+  chrome = Bun.spawn([CHROME, "--headless=new", "--no-sandbox", "--use-mock-keychain", "--password-store=basic", "--disable-gpu", `--remote-debugging-port=${debug}`, `--user-data-dir=${join(tmp, "profile")}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
   for (let i = 0; i < 80; i++) {
     try {
       if ((await fetch(`${base}/`)).ok && (await fetch(`http://127.0.0.1:${debug}/json`)).ok) return;
@@ -86,6 +88,7 @@ test.skipIf(!has)("a 2,000-message chat draws its end only, and still scrolls, j
   const send = (method: string, params: any = {}) => new Promise<any>((res) => { const n = ++id; pend.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
   await send("Page.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTimezoneOverride", { timezoneId: "UTC" }); // the days in seed() are UTC's
   // The page's own socket, so the test can hand it a teammate's messages and job updates.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `{ const W = WebSocket; window.WebSocket = class extends W { constructor(...a) { super(...a); window.testSocket = this; } }; }` });
   await send("Page.navigate", { url: `${base}/` });
@@ -108,6 +111,14 @@ test.skipIf(!has)("a 2,000-message chat draws its end only, and still scrolls, j
   expect(out.trimmed).toMatchObject({ atEnd: true, last: true });
   expect(out.jobMessage).toEqual({ folded: true, full: true });
   expect(out.jump).toEqual({ absent: true, inView: true, flash: true });
+  expect(out.loadsOnTheWay).toEqual({ undrawn: true, passing: true, home: true });
   expect(out.find).toEqual({ few: true, all: true, held: true, after: true, draft: "a draft" });
+  expect(out.findKeys).toEqual({ caps: true, hebrew: true, others: false });
+  expect(out.latePicture.picture).toBeLessThan(2);
+  expect(out.latePicture.gone).toBeLessThan(2);
+  expect(out.latePicture.loaded).toBe(true);
+  expect(out.aboveEnd).toEqual({ many: true, trimmed: true, fromEnd: 60 });
+  expect(out.dayLine).toEqual({ before: true, first: "m1781", after: true });
+  expect(out.homeEnd).toEqual({ home: true, end: true, trimmed: true, typing: true });
   expect(out.picture).toEqual({ loaded: true, atEnd: true });
 }, 90_000);

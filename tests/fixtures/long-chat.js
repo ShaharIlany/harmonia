@@ -116,6 +116,41 @@ out.opened = { loaded: S.msgs[CH].length, drawn: drawn(), last: ids().at(-1), at
   out.jump = { absent, inView: inView("m30"), flash: el("m30").classList.contains("flash") };
 }
 
+// Pictures that load during a jump or at Home don't take you back to the end, or stop the jump on its way.
+{
+  const load = () => box.querySelector("img").dispatchEvent(new Event("load"));
+  const centred = (id) => { const r = el(id)?.getBoundingClientRect(), b = box.getBoundingClientRect(); return !!r && Math.abs((r.top + r.bottom - b.top - b.bottom) / 2) < 3; };
+  const go = async (id) => {
+    await T.openChannel(CH);
+    await sleep(400);
+    message({ author: "user", meta: { replyTo: { id, author: "leo", text: "old" } } });
+    await sleep(100);
+    const drawnFirst = !!el(id);
+    box.querySelector(`[data-goto="${id}"]`).click();
+    return drawnFirst;
+  };
+  const far = !(await go("m1700"));
+  load();
+  await sleep(700);
+  const undrawn = far && centred("m1700");
+  const near = await go("m1950");
+  for (let i = 0; i < 60 && atEnd(); i++) await sleep(5);
+  load(); // still close to the end
+  message();
+  await sleep(60);
+  fire({ type: "job", job: { ...S.channels.find((c) => c.id === CH).jobs.at(-1), activity: "during a jump" } });
+  await sleep(60);
+  el(ids()[0]).style.minHeight = "900px"; // as a picture above that got its size
+  await sleep(1300);
+  const passing = near && centred("m1950");
+  await T.openChannel(CH);
+  await sleep(400);
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+  load();
+  await sleep(500);
+  out.loadsOnTheWay = { undrawn, passing, home: box.scrollTop === 0 && inView("m0") };
+}
+
 // The browser's find: everything is drawn before its bar opens, and stays until you type again.
 {
   await T.openChannel(CH);
@@ -132,6 +167,79 @@ out.opened = { loaded: S.msgs[CH].length, drawn: drawn(), last: ids().at(-1), at
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await sleep(500);
   out.find = { few: few <= 150, all, held, after: drawn() <= 150, draft: input.value };
+}
+
+// Find by the key's place: Caps Lock and a layout without Latin letters count, other shortcuts don't.
+{
+  const press = async (o) => {
+    await T.openChannel(CH);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyF", bubbles: true, ...o }));
+    return drawn() === S.msgs[CH].length;
+  };
+  out.findKeys = {
+    caps: await press({ key: "F", ctrlKey: true }),
+    hebrew: await press({ key: "כ", metaKey: true }),
+    others: [await press({ key: "כ" }), await press({ key: "u", ctrlKey: true }), await press({ key: "f", ctrlKey: true, metaKey: true }), await press({ key: "F", ctrlKey: true, shiftKey: true })].some(Boolean),
+  };
+}
+
+// WebKit doesn't keep the place by itself when something above changes size, so Chrome's own way of doing it is off here.
+{
+  await T.openChannel(CH);
+  box.style.overflowAnchor = "none";
+  for (let i = 0; i < 40 && drawn() < 150; i++) (box.scrollTop -= 700), await sleep(40);
+  await sleep(300);
+  const mid = ids().find(inView), at = y(mid);
+  const late = new Image();
+  late.src = `${el("m1880")?.querySelector("img")?.src || ""}?late`;
+  el(ids()[0]).append(late);
+  await until(() => late.naturalHeight > 0);
+  await frame();
+  const picture = Math.abs(y(mid) - at);
+  // The view is pulled up when the thread gets shorter than where it was.
+  late.remove();
+  await frame();
+  out.latePicture = { loaded: late.naturalHeight === 400, picture, gone: Math.abs(y(mid) - at) };
+}
+
+// Stopping a little above the end stays there when the older messages go again.
+{
+  const many = drawn() >= 150;
+  box.scrollTop = box.scrollHeight - box.clientHeight - 60;
+  await sleep(900);
+  box.querySelector("img").dispatchEvent(new Event("load"));
+  out.aboveEnd = { many, trimmed: drawn() < 150, fromEnd: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight) };
+  box.style.overflowAnchor = "";
+}
+
+// A job card that's the first of its day keeps its day line when it stays because its report is open.
+{
+  await T.openChannel(CH);
+  for (let i = 0; i < 100 && !el("m1741"); i++) (box.scrollTop = 0), await frame();
+  const day = () => !!el("m1781")?.previousElementSibling?.classList.contains("day");
+  const before = day();
+  el("m1781").querySelector("details").open = true;
+  box.scrollTop = box.scrollHeight;
+  await sleep(700);
+  out.dayLine = { before, first: ids()[0], after: day() };
+}
+
+// One press of Home shows the first message, one of End the last.
+{
+  await T.openChannel(CH);
+  const press = async (key) => {
+    const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(e);
+    await sleep(600);
+    return e.defaultPrevented;
+  };
+  getSelection().removeAllRanges();
+  document.activeElement.blur();
+  const home = (await press("Home")) && inView("m0") && box.scrollTop === 0;
+  const end = (await press("End")) && atEnd() && ids().at(-1) === `new${n}`;
+  const input = document.getElementById("input"), e = new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
+  input.dispatchEvent(e);
+  out.homeEnd = { home, end, trimmed: drawn() < 150, typing: drawn() < 150 && atEnd() };
 }
 
 // A picture that loads after the chat is drawn: the end stays the end.

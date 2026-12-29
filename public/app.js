@@ -560,6 +560,8 @@
     const far = drawOlderTo(id);
     const el = document.querySelector(`.msg[data-id="${CSS.escape(id)}"]`);
     if (!el) return toast("That message isn't loaded.");
+    jump = { id, until: Date.now() + 1500 };
+    stuck = false; // now, not at the scroll event: a picture that loads before it would take you back to the end
     el.scrollIntoView({ block: "center", behavior: far ? "instant" : "smooth" });
     el.classList.remove("flash");
     void el.offsetWidth;
@@ -640,7 +642,7 @@
       });
     });
     if (atEnd) toBottom();
-    else thread.scrollTop = top;
+    else (thread.scrollTop = top), aim();
   }
 
   function dayDivider(m, prev) {
@@ -682,26 +684,71 @@
     reclampTimer = setTimeout(() => clampLong($("messages"), true), 200);
   });
 
-  const nearBottom = () => {
+  const nearBottom = (px = 120) => {
     const el = $("messages");
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    return !jumping() && el.scrollHeight - el.scrollTop - el.clientHeight < px;
   };
-  let stuck = true; // the view is at the bottom: a picture that loads keeps it there
+  let stuck = true; // the view is right at the bottom, not just near it: a picture that loads keeps it there
   const toBottom = () => {
     stuck = true;
+    jump = null;
     $("messages").scrollTop = $("messages").scrollHeight;
+    markPlace();
   };
   $("messages").addEventListener(
     "scroll",
     () => {
-      stuck = nearBottom();
+      keepPlace();
+      stuck = nearBottom(4);
       fillTop();
       clearTimeout(trimTimer);
-      if (stuck) trimTimer = setTimeout(trimTop, 300); // once the scrolling has settled
+      if (nearBottom()) trimTimer = setTimeout(trimTop, 300); // once the scrolling has settled
     },
     { passive: true },
   );
   $("messages").addEventListener("load", (e) => e.target.tagName === "IMG" && stuck && toBottom(), true);
+
+  // What you're reading stays where it is when something above it changes size: a picture that loads late, a job card, older
+  // messages coming or going. WebKit doesn't do that by itself, so it's done here for every browser (overflow-anchor is off).
+  let place = null; // the message at the top of the view, how far down the thread it is, and the scroll position
+  const depth = (m) => m.getBoundingClientRect().top - $("messages").getBoundingClientRect().top + $("messages").scrollTop;
+  function markPlace() {
+    const el = $("messages"), all = el.children;
+    if (!el.clientHeight) return;
+    const top = el.getBoundingClientRect().top;
+    let a = 0, b = all.length - 1;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (all[mid].getBoundingClientRect().bottom > top) b = mid;
+      else a = mid + 1;
+    }
+    place = all[a] ? { m: all[a], id: all[a].dataset.id, depth: depth(all[a]), top: el.scrollTop } : null;
+  }
+  function keepPlace() {
+    const el = $("messages");
+    if (!el.clientHeight) return;
+    // A message that changed was drawn again: it's found by its id.
+    const m = place && (place.m.isConnected ? place.m : place.id && el.querySelector(`.msg[data-id="${CSS.escape(place.id)}"]`));
+    const moved = m ? depth(m) - place.depth : 0;
+    // A thread that got shorter may have pulled the view up already: then it counts from where the view was.
+    if (moved) el.scrollTop = Math.round(moved + (place.top > el.scrollHeight - el.clientHeight ? place.top : el.scrollTop));
+    markPlace();
+    if (moved) aim(); // setting the position stops a smooth scroll
+  }
+  // A jump to a message passes pictures that load on the way: when one does, it goes straight there. It ends when you scroll yourself.
+  let jump = null;
+  const jumping = () => !!jump && Date.now() < jump.until;
+  function aim() {
+    if (jumping()) document.querySelector(`.msg[data-id="${CSS.escape(jump.id)}"]`)?.scrollIntoView({ block: "center", behavior: "instant" });
+  }
+  for (const type of ["wheel", "pointerdown", "keydown"]) document.addEventListener(type, () => (jump = null), { capture: true, passive: true });
+  const sizes = new ResizeObserver(() => (keepPlace(), aim())); // runs before the change is painted
+  new MutationObserver((changes) => {
+    for (const c of changes) {
+      c.removedNodes.forEach((x) => x.nodeType === 1 && sizes.unobserve(x));
+      c.addedNodes.forEach((x) => x.nodeType === 1 && sizes.observe(x));
+    }
+  }).observe($("messages"), { childList: true });
 
   // A teammate's reply is posted after the cards its turn made (start_job runs before the turn's text is in), so
   // "On it, I started a job." would read under its own job card. On screen, a turn's words come first and its cards
@@ -734,46 +781,60 @@
   function drawOlder(from) {
     if (from >= older) return;
     const el = $("messages");
-    const wasStuck = stuck;
-    const end = el.scrollHeight - el.scrollTop;
     el.insertAdjacentHTML("afterbegin", drawn(displayOrder(S.msgs[S.current]), from, older));
     older = from;
     clampLong(el);
     renderTicks();
-    el.scrollTop = el.scrollHeight - end;
-    stuck = wasStuck;
+    keepPlace();
   }
   /** Keeps a screen or more of messages above the view while there are any. */
   function fillTop() {
     const el = $("messages");
     while (older && el.clientHeight && el.scrollTop < 1000) drawOlder(Math.max(0, older - MORE));
   }
-  /** Draws up to a message that isn't drawn yet. False when there's nothing to draw for it. */
+  /** Draws up to a message and some above it. False when that's all drawn already. */
   function drawOlderTo(id) {
     const i = displayOrder(S.msgs[S.current] || []).findIndex((m) => m.id === id);
-    if (i < 0 || i >= older) return false;
-    drawOlder(Math.max(0, i - MORE));
+    const from = Math.max(0, i - MORE);
+    if (i < 0 || from >= older) return false;
+    drawOlder(from);
     return true;
   }
   /** At the end of the chat again: takes the older messages off, up to one you opened something in, selected or focused. */
   function trimTop() {
     const el = $("messages");
     const sel = getSelection();
-    let extra = el.querySelectorAll(":scope > .msg").length - DRAWN;
-    if (extra < MORE || drawnAll || !stuck || !el.clientHeight || (!sel.isCollapsed && el.contains(sel.anchorNode))) return;
-    while (extra > 0) {
-      const first = el.firstElementChild;
-      if (first.contains(document.activeElement) || first.querySelector("details[open], .text:not(.clamped) + .more")) break;
-      if (first.matches(".msg")) (extra--, older++);
-      first.remove();
+    const extra = [...el.querySelectorAll(":scope > .msg")].slice(0, -DRAWN);
+    if (extra.length < MORE || drawnAll || !(stuck || nearBottom()) || !el.clientHeight || (!sel.isCollapsed && el.contains(sel.anchorNode))) return;
+    for (const m of extra) {
+      if (m.contains(document.activeElement) || m.querySelector("details[open], .text:not(.clamped) + .more")) break;
+      while (el.firstElementChild !== m) el.firstElementChild.remove(); // its day line
+      m.remove();
+      older++;
     }
-    toBottom();
+    keepPlace();
   }
   // The browser's find only sees what's drawn, so ⌘F (Ctrl+F) draws the whole chat before the find bar opens. The Mac app has no find.
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "f" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || S.view !== "channel" || window.webkit?.messageHandlers?.notify) return;
+    // The letter on the key; on a layout without Latin letters (Hebrew), where the F key is.
+    const f = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === "f" : e.code === "KeyF";
+    if (!f || e.metaKey === e.ctrlKey || e.altKey || e.shiftKey || S.view !== "channel" || window.webkit?.messageHandlers?.notify) return;
     drawnAll = true;
     drawOlder(0);
+  });
+  // Home and End (⌘↑ and ⌘↓ on a Mac) go to the real start and end of the chat, not of what's drawn.
+  document.addEventListener("keydown", (e) => {
+    const arrows = e.metaKey && !e.ctrlKey;
+    const home = e.key === "Home" || (arrows && e.key === "ArrowUp"), end = e.key === "End" || (arrows && e.key === "ArrowDown");
+    if (!(home || end) || e.altKey || e.shiftKey || e.defaultPrevented || S.view !== "channel" || !S.current || e.target.matches("input, textarea, select")) return;
+    // With nothing focused, the keys belong to what you last clicked.
+    const at = e.target === document.body ? getSelection().anchorNode || e.target : e.target;
+    if (at !== document.body && !$("messages").parentElement.contains(at)) return; // a side panel
+    e.preventDefault();
+    if (end) return toBottom();
+    drawOlder(0);
+    stuck = false;
+    $("messages").scrollTop = 0;
   });
 
   function renderMessages() {
@@ -781,6 +842,7 @@
     const el = $("messages");
     older = Math.max(0, list.length - DRAWN);
     drawnAll = false;
+    place = null;
     if (!list.length) {
       const t = dmMate(currentChannel());
       el.innerHTML = t
