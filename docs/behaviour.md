@@ -255,7 +255,9 @@ Jobs and memories stay.
     jobs of one teammate in a chat share the two messages. When everything has
     stopped and the list is saved, the chat you pressed the button in says it's
     safe to close, and what's left in each job: teammate, chat, job, and what it
-    said is left. It names 10, first those that weren't saved (failed, cut off or
+    said is left. A finished job is only counted, unless its report has anything
+    that isn't clearly under Done or Left: then it's named too, with its card to
+    read. It names 10, first those that weren't saved (failed, cut off or
     without a report), and says how many more there are. The bar counts the ones
     not saved, too. It also names replies that were cut off. With no chat open, it's
     the first chat that had something going. A linked Slack channel gets all of

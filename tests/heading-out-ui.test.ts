@@ -79,3 +79,8 @@ test("the bar says it too when something was closed without being saved", () => 
   expect(p.green()).toBe(true);
   expect(p.text()).toBe("All closed, safe to close. 1 not saved");
 });
+
+test("\"Show more\" goes under a long last message, not beside it", () => {
+  const css = readFileSync(join(import.meta.dir, "../public/style.css"), "utf8");
+  expect(css.match(/^\.msg\.sys \{(.*)\}/m)![1]).toContain("flex-direction: column");
+});

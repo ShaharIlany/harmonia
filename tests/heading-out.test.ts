@@ -1069,9 +1069,9 @@ test("each teammate says in the chat that it's closing and when it has closed, a
   expect(notes(here.id).map((m) => m.text)).toEqual([
     "Everything is closed, but 1 wasn't saved. It's safe to close Harmonia.\n\nWhat's left:\n" +
       "- Leo in #out-say-a: **j3** (Plan) failed before it could stop: no network\n" +
-      "- Murphy in #out-say-a: **j1** (Run the flows). Left: @Leo's flow.\n" +
-      "- Murphy in #out-say-b: **j1** (Other). Its report: I was halfway.\n" +
-      "\n1 job had finished.\n\n… The full reports are on the jobs' cards.",
+      "- Murphy in #out-say-a: **j1** (Run the flows). Left: @Leo's flow. Read the full report on its card.\n" +
+      "- Murphy in #out-say-b: **j1** (Other). Its report: I was halfway. Read the full report on its card.\n" +
+      "\n1 job had finished.",
   ]);
   expect(t.headingOut().items.filter((i: any) => i.lost)).toHaveLength(1); // the bar counts the same ones
 
@@ -1214,6 +1214,43 @@ test("the last message names each job with something left, and says how many mor
   expect(allClosedText([item(1, { state: "done", where: "Left: nothing is pushed." })])).toContain("Left: nothing is pushed.");
   expect(allClosedText([item(1, { needs: ["Bash(git push)"] })])).toContain("**j1** (Task 1). It needs your OK for Bash(git push): the card is in that chat. Left: more.");
   expect(allClosedText([{ ...item(1, { state: "cut" }), kind: "reply" }])).toContain("1 wasn't saved. It's safe to close Harmonia.\n\nWhat's left:\n- Leo in #shop: a reply was cut off before the end.");
+});
+
+test("a finished job whose report says anything that isn't clearly done or left is named, with its card to read", async () => {
+  const { allClosedText } = await import("../heading-out");
+  const item = (where: string, n = 1): any => ({ id: `${n}`, channelId: "c", chat: "#shop", agentId: "leo", kind: "job", jobId: `j${n}`, what: `Job j${n}: Task`, where, state: "done" });
+  const says = (where: string) => allClosedText([item(where)]);
+  for (const where of [
+    "Done: the script.\nLeft: nothing.\n\nWARNING: DO NOT push, it's half applied",
+    "Done: the script.\nWARNING: DO NOT push\nLeft: nothing.",
+    "Done: the script. WARNING: DO NOT push\nLeft: nothing.",
+    "- Done: the script\n- DO NOT push\n- Left: nothing",
+    "Done:\n- the script\n- Still left: DO NOT push",
+    "Done: the parser.\nStill left: deploy. DO NOT push before that.",
+    "Done: the parser.\nLeft - DO NOT push",
+    "Done: the parser.\nLeft (for you): DO NOT push",
+    "## Done\nthe parser\n## Left: Nothing\n## Warning\nDO NOT push",
+    "The parser works. DO NOT push",
+    "בוצע: הפרסר.\nנשאר: DO NOT push! המיגרציה רצה רק חצי.",
+  ]) {
+    const text = says(where);
+    expect(text).toContain("- Leo in #shop: **j1** (Task). ");
+    expect(text).toContain("DO NOT push");
+    expect(text).toEndWith("Read the full report on its card.");
+    expect(text).not.toContain("had finished");
+  }
+  expect(says("Done: the parser.\nStill left: deploy")).toContain("Its report also says: Still left: deploy. Read the full report on its card.");
+  // Left has something, and there's more: both are said.
+  expect(says("Left: tests.\n\nDO NOT push")).toEndWith("Left: tests. Read the full report on its card.");
+  for (const where of ["Done: the parser.\nLeft: nothing.", "Done:\n- the parser\n- its tests\n\nLeft:\n- Nothing", "Done: the parser,\n  and its tests\nLeft: none"]) expect(says(where)).toEndWith("1 job had finished.");
+  // They count in "And N more", not as finished.
+  expect(allClosedText(Array.from({ length: 12 }, (_, n) => item("All good", n)))).toEndWith("And 2 more: the Heading out list in Harmonia has them all.");
+});
+
+test("each item of a list with Hebrew in it keeps its own direction", async () => {
+  const { shortReport } = await import("../heading-out");
+  expect(shortReport("Left:\n- לפתוח PR ל-`main`\n- Merge only after QA (Murphy) says yes.")).toBe("Left: \u2068לפתוח PR ל-`main`\u2069; Merge only after QA (Murphy) says yes.");
+  expect(shortReport("Left:\n1. לפתוח PR\n2. Merge it")).toBe("Left: \u20681. לפתוח PR\u2069; 2. Merge it");
 });
 
 test("a job that was cut off says why: the time ran out, you sent the list, or Harmonia closed", async () => {

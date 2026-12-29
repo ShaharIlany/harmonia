@@ -215,37 +215,49 @@ const jobName = (i: StoppedItem) => `**${i.jobId}** (${own(i.what.replace(/^Job 
 export const closingText = (jobs: StoppedItem[]) =>
   jobs.length === 1 ? `Closing ${jobName(jobs[0])}, saving where I am.` : `Closing ${jobs.length} jobs, saving where I am:\n${jobs.map((i) => `- ${jobName(i)}`).join("\n")}`;
 
-/** On one line: without heading marks, and with the items of a list after each other. */
-const flat = (s: string) => s.replace(/^[ \t]*#+[ \t]+/gm, "").replace(/\s*\n[ \t]*[-*•][ \t]+/g, "; ").replace(/\s+/g, " ").replace(/^(?:;|[-*•])\s+/, "").trim();
-const cutTo = (s: string, n: number) => own(s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+/** Without heading marks and line breaks, but with each item of a list on its own line, for cutTo. */
+const flat = (s: string) =>
+  `\n${s.replace(/^[ \t]*#+[ \t]+/gm, "")}`.split(/\n\s*(?:[-*•+][ \t]+|(?=\d+[.)][ \t]))/).map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+/** On one line, with the items after each other, each in its own direction. */
+const cutTo = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s).split("\n").map(own).join("; ");
+
+/** Text that brings its own label ("Still left: …", "Warning: …", in any language), at its start or after a sentence. */
+const LABELLED = /(?:^[\s>*_•+-]*|[.;!?)]\s+)[^\s.:;][^.:;]{0,40}:(?:[\s*_]|$)/;
 
 /**
  * What's done and what's left in a report, from the lines SAVE_PROMPT asks for ("Done: …", or as a heading). A part goes
  * on over the empty lines in a list, and ends at the next label or heading, or at a new paragraph. `more`: the report
- * says more than these two.
+ * says more than these two. `rest`: that, and what follows "Done" without clearly being done. It may be a warning, or work
+ * that's left, so a report that has any isn't simply finished.
  */
-function parts(report: string): { done?: string; left?: string; more: boolean } {
+function parts(report: string): { done?: string; left?: string; more: boolean; rest: string } {
   const found: { done?: string; left?: string } = {};
   let at: "done" | "left" | undefined;
   let gap = false; // after an empty line
   let more = false;
+  let list = false; // the label had nothing after it: the items under it are its own
+  const rest: string[] = [];
   // "Done: this. Left: that." on one line is two.
   for (const line of report.replace(/([.;!)])[ \t]+(?=[*_]*(?:Done|Left)[*_]*:)/g, "$1\n").split("\n")) {
     const label = line.match(/^[\s>*_-]*(?:#+[ \t]+)?[*_]*(Done|Left)[*_]*:[*_]*(.*)$/i) ?? line.match(/^\s*(?:#+[ \t]+[*_]*|\*\*|__)(Done|Left)[*_]*()\s*$/i);
     if (label) {
       at = label[1].toLowerCase() as "done" | "left";
-      found[at] = `${found[at] ? `${found[at]}\n` : ""}${label[2].trim()}`;
+      const text = label[2].trim();
+      found[at] = `${found[at] ? `${found[at]}\n` : ""}${text}`;
+      list = !text;
+      if (at === "done" && LABELLED.test(text)) rest.push(text);
       gap = false;
     } else if (!line.trim()) gap = true;
     else {
       const goesWith = /^(?:\s+\S|[-*•+][ \t]|\d+[.)][ \t])/.test(line);
       if (at && (/^\s*#+[ \t]/.test(line) || (gap && found[at] && !goesWith))) at = undefined;
+      if (!at || (at === "done" && (LABELLED.test(line) || !(list ? goesWith || !found.done : /^\s+[^\s*•+-]/.test(line))))) rest.push(line);
       if (at) found[at] += `\n${line}`;
       else more = true;
       gap = false;
     }
   }
-  return { done: flat(found.done ?? "") || undefined, left: flat(found.left ?? "") || undefined, more };
+  return { done: flat(found.done ?? "") || undefined, left: flat(found.left ?? "") || undefined, more, rest: flat(rest.join("\n")) };
 }
 
 /** What's done and left, in short, and where the rest is if there's more. A report without those two is cut short instead. */
@@ -301,7 +313,6 @@ const NAMED = 10;
  * A reply that was cut off is only named here.
  */
 export function allClosedText(items: StoppedItem[]): string {
-  let short = false; // something isn't said in full
   const rows: { first: number; text: string }[] = [];
   let finished = 0;
   for (const i of items) {
@@ -313,15 +324,17 @@ export function allClosedText(items: StoppedItem[]): string {
       rows.push({ first: 0, text: `${who} ${lostText(i, 160)}${needs}` });
       continue;
     }
-    const { left, more } = parts(i.where);
-    if (i.state === "done" && !unsure(i) && (!left || /^(?:nothing|none)(?: else)?(?: is)?(?: left)?(?: to do)?\.?$/i.test(left))) {
+    const { done, left, rest } = parts(i.where);
+    const nothing = /^(?:nothing|none)(?: else)?(?: is)?(?: left)?(?: to do)?\.?$/i.test(left ?? "");
+    if (i.state === "done" && !unsure(i) && (i.where === noWords(true) || (!rest && (!left || nothing)))) {
       finished++;
       continue;
     }
-    const says = left ?? flat(i.where);
-    if (more || says.length > 200) short = true;
+    const [label, says] = left && !(nothing && rest) ? ["Left", left] : rest && (done || left) ? ["Its report also says", rest] : ["Its report", flat(i.where)];
+    const text = cutTo(says, 200);
+    const card = rest || says.length > 200 ? `${/[.!?…]\u2069?$/.test(text) ? "" : "."} Read the full report on its card.` : "";
     const open = unsure(i) ? ` may not be finished: ${i.left!.join(", ")} was still running.` : "";
-    rows.push({ first: needs ? 1 : 2, text: `${who}${open || (needs ? "." : "")}${needs}${open || needs ? " " : ". "}${left ? "Left" : "Its report"}: ${cutTo(says, 200)}` });
+    rows.push({ first: needs ? 1 : 2, text: `${who}${open || (needs ? "." : "")}${needs}${open || needs ? " " : ". "}${label}: ${text}${card}` });
   }
   rows.sort((a, b) => a.first - b.first);
   const n = items.filter(lost).length;
@@ -331,6 +344,5 @@ export function allClosedText(items: StoppedItem[]): string {
     rows.length ? `\nWhat's left:\n${rows.slice(0, NAMED).map((r) => `- ${r.text}`).join("\n")}` : "",
     over > 0 && `\nAnd ${over} more: the Heading out list in Harmonia has them all.`,
     finished && `\n${finished} ${finished === 1 ? "job" : "jobs"} had finished.`,
-    short && "\n… The full reports are on the jobs' cards.",
   ].filter(Boolean).join("\n");
 }
