@@ -21,7 +21,7 @@ import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief,
 import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, allowCovers, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
 import { statusPrompt } from "./status-prompt";
-import { BACK_NOTE, BACK_PROMPT, OUT_NOTE, OUT_REFUSED, SAVE_PROMPT, SAVE_WITHIN, goesOn, headingOutView, isOpen, listMessage, readHeadingOut, savedReport, unsure, writeHeadingOut, type HeadingOutView, type Route, type StoppedItem } from "./heading-out";
+import { BACK_NOTE, BACK_PROMPT, OUT_NOTE, OUT_REFUSED, SAVE_PROMPT, SAVE_WITHIN, STOPPED_BY_YOU, allClosedText, closedText, closingText, goesOn, headingOutView, isOpen, listMessage, readHeadingOut, savedReport, unsure, writeHeadingOut, type HeadingOutView, type Route, type StoppedItem } from "./heading-out";
 import {
   CLAUDE_PERMISSION_MODE,
   addMessage,
@@ -768,8 +768,51 @@ export class Team {
   }
 
   private saveOut() {
+    this.tellClosed();
     this.writeOut();
+    // Only once the list is on disk: this says so.
+    if (this.tellAllClosed()) this.writeOut();
     this.emit({ type: "headingOut", headingOut: this.headingOut() });
+  }
+
+  /**
+   * What "Heading out" says in the chats, so you see it there and in Slack: Harmonia writes it itself, and nobody is
+   * woken. As status updates, they aren't read by the teammates, count as nobody's turn and ask nothing of you.
+   */
+  private tell(ch: Channel, author: string, step: "closing" | "closed" | "all", text: string) {
+    const since = this.out.since!;
+    // In the chat already: Harmonia was killed after this was saved, and before the list was.
+    if (messages.get(ch.id)?.some((m) => m.author === author && m.meta?.outNote?.since === since && m.meta.outNote.step === step)) return;
+    this.post(ch, { author, kind: "status", text, meta: { outNote: { since, step } } });
+  }
+
+  /** The jobs that were asked to stop, by chat and teammate: each of these gets one message. */
+  private toldJobs() {
+    return Object.values(Object.groupBy(this.out.items.filter((i) => i.told), (i) => `${i.channelId}:${i.agentId}`)) as StoppedItem[][];
+  }
+
+  /** Still stopping: also one that was cut off, until its run is gone. */
+  private stillClosing = (i: StoppedItem) => i.state === "saving" || (!!i.told && this.jobRuns.has(`${i.channelId}:${i.jobId}`));
+
+  /**
+   * A teammate whose jobs in a chat have all stopped says so there. Not while the app itself is closing: Slack wouldn't
+   * get it any more, so the next start does it. `now`: the list is being sent, so there's no later.
+   */
+  private tellClosed(now = false) {
+    if (!this.out.on || this.closing) return;
+    for (const jobs of this.toldJobs()) {
+      const ch = channels.get(jobs[0].channelId);
+      if (ch && (now || !jobs.some(this.stillClosing))) this.tell(ch, jobs[0].agentId, "closed", closedText(jobs));
+    }
+  }
+
+  /** The last word, in the chat where you pressed the button. False when it isn't time for it, or it's been said. */
+  private tellAllClosed(): boolean {
+    if (!this.out.on || !this.out.tell || this.closing || this.unsaved || this.out.items.some(this.stillClosing)) return false;
+    const ch = channels.get(this.out.tell);
+    delete this.out.tell;
+    if (ch) this.tell(ch, "system", "all", allClosedText(this.out.items));
+    return true;
   }
 
   private addItem(ch: Channel, agentId: string, item: Omit<StoppedItem, "id" | "channelId" | "chat" | "agentId">): StoppedItem {
@@ -810,8 +853,9 @@ export class Team {
   /**
    * You're heading out: running jobs are asked to stop at a safe point and report, replies get to finish, and what waits
    * for a teammate waits on. After `saveWithin` the rest is stopped where it is. Pressed again, it changes nothing.
+   * `pressedIn`: the chat you had open, which hears when everything is closed.
    */
-  headOut() {
+  headOut(pressedIn?: string) {
     if (this.out.on) return;
     clearTimeout(this.saveTimer);
     clearTimeout(this.landTimer); // what was just resumed is at work, so it's listed again below
@@ -839,13 +883,17 @@ export class Team {
         // Asked to stop before (you were back for a moment), and still at it: it's the same stop, so it isn't asked again.
         const prev = this.outJobs.get(job);
         const over = this.isOver(job);
-        const item = this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: this.lastStep(job), state: prev?.cut && !over ? "cut" : "saving", ...(over && { over, left: this.leftOpen(job) }), ...(prev?.item.allow && { allow: prev.item.allow }) });
+        const item = this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: this.lastStep(job), state: prev?.cut && !over ? "cut" : "saving", ...(over && { over, left: this.leftOpen(job) }), ...(prev?.item.allow && { allow: prev.item.allow }), ...(ch.status !== "archived" && { told: true }) });
         this.goOn.delete(job);
         this.outJobs.set(job, { ...(prev ?? { asked: crypto.randomUUID() }), item });
         if (this.answered.has(job)) this.closeAnswered(ch, job);
         else if (!prev) run.send(this.outJobs.get(job)!.asked, SAVE_PROMPT); // not taken: it's back at work after its answer, and stops at the next one
       }
     }
+    for (const jobs of this.toldJobs()) this.tell(channels.get(jobs[0].channelId)!, jobs[0].agentId, "closing", closingText(jobs));
+    // Nothing to wait for: the bar is green at once, and there's nothing to say. With no chat open, the first one that had something going.
+    const going = this.out.items.filter(this.stillClosing).map((i) => i.channelId);
+    if (going.length) this.out.tell = [pressedIn, ...going].find((id) => id && channels.has(id) && channels.get(id)!.status !== "archived");
     if (this.saving().length) this.saveTimer = setTimeout(() => this.safely(() => this.cutSaving()), this.saveWithin);
     this.saveOut();
     this.emitSessions();
@@ -1107,7 +1155,9 @@ export class Team {
    */
   sendStopped(dm: Channel): string | undefined {
     if (!this.out.on) return;
+    delete this.out.tell; // you're back: nothing is about to close
     this.cutSaving(); // whoever is still saving stops now, so the list is complete
+    this.tellClosed(true);
     const items = this.out.items.filter(isOpen);
     if (items.length) {
       // There already, if it couldn't be saved the first time. More may have stopped since.
@@ -1495,7 +1545,7 @@ export class Team {
   /** A reply that was going when you headed out has ended. */
   private replyEnded(item: StoppedItem, stopped: boolean, dropped: boolean) {
     item.events = []; // read, or back with the notes for the next turn
-    if (stopped) return this.settle(item, "done", "You stopped it.");
+    if (stopped) return this.settle(item, "done", STOPPED_BY_YOU);
     if (dropped) return this.settle(item, "paused");
     if (item.refused) return this.settle(item, "paused", `Wanted to start: ${item.refused.join("; ")}.`);
     this.settle(item, "done", "The reply is in the chat.");
@@ -1953,6 +2003,7 @@ export class Team {
           if (goOn) return this.pickUpJob(ch, job, BACK_PROMPT, allow);
           if (allow.length) out.item.allow = allow;
           out.item.needs = this.pendingRules(ch, job.id);
+          out.item.silent = !reported || undefined;
           return this.settle(out.item, cutShort ? "cut" : "paused", reported ? saved.report : step);
         }
         this.jobLogs.delete(job);
@@ -2013,7 +2064,7 @@ export class Team {
           out.item.needs = job.status === "blocked" ? this.pendingRules(ch, job.id) : undefined;
           out.item.left = left;
           out.item.events = this.takeEvents(ch, job.agentId); // its report to the chat side waits in the list
-          this.settle(out.item, job.status === "blocked" ? "card" : job.status === "failed" ? "failed" : "done", stopped ? "You stopped it." : text);
+          this.settle(out.item, job.status === "blocked" ? "card" : job.status === "failed" ? "failed" : "done", stopped ? STOPPED_BY_YOU : text);
         }
         if (more.length && stopped)
           this.queueEvent(ch, job.agentId, `${USER_NAME} allowed ${more.join(", ")} before job ${job.id} "${job.title}" was stopped, so it hasn't used that. The approval holds if you continue the job.`);
@@ -2076,7 +2127,9 @@ export class Team {
    * A one-shot Haiku call reads the job's recent steps and writes it; the chat session isn't involved.
    */
   private async postJobStatus(ch: Channel, job: Job) {
-    if (job.status !== "running" || ch.status === "archived" || this.summarizing.has(job)) return;
+    // Asked to stop for "Heading out", it has said so: "ETA 15 min" after that reads as if it weren't stopping.
+    const quiet = () => job.status !== "running" || this.outJobs.has(job);
+    if (quiet() || ch.status === "archived" || this.summarizing.has(job)) return;
     const waiting = this.answered.get(job);
     if (waiting) {
       // It's done, so its last steps would only repeat themselves: say once what holds it open.
@@ -2102,7 +2155,7 @@ export class Team {
       const warning = etaWarning(earlier, job.startedAt, now);
       const { system, prompt } = statusPrompt({ ch, job, t, now, minutes, earlier, warning, steps: this.jobLogs.get(job) });
       let summary = await quickAnswer(system, prompt, ch.cwd, { agentId: job.agentId, channelId: ch.id, jobId: job.id });
-      if (job.status !== "running") return; // it finished meanwhile; its report says the rest
+      if (quiet()) return; // it finished meanwhile; its report says the rest
       if (!summary) {
         // No summary (the call failed): fall back to the job's own latest words and current step.
         const said = (job.lastText ?? "").replace(/\s+/g, " ").trim();

@@ -38,6 +38,8 @@ export type StoppedItem = {
   needs?: string[]; // the rules its open cards ask for
   resumed?: boolean; // picked up, so it isn't again. A crash before it got going takes that back (readHeadingOut)
   again?: boolean; // that happened: what its teammate had read by then is new again
+  told?: boolean; // a job whose teammate said in its chat that it's closing: it says there when it's closed, too
+  silent?: boolean; // a job that stopped without a report: `where` is only its last known step
 };
 
 /** What a message of yours says about who it's for (Team.coordinate). */
@@ -46,8 +48,9 @@ export type Route = { waitingOn?: string; addressed?: string[]; asked?: string[]
 /**
  * `damaged`: the list, or part of it, couldn't be read when Harmonia opened, and this is the name of the copy that was kept.
  * `going`: just resumed, with the mode off again. If Harmonia is killed before they got going, they're the list again.
+ * `tell`: the chat that hears when everything is closed, until it has.
  */
-export type HeadingOut = { on: boolean; since?: number; items: StoppedItem[]; sendTo?: string; damaged?: string; going?: StoppedItem[] };
+export type HeadingOut = { on: boolean; since?: number; items: StoppedItem[]; sendTo?: string; damaged?: string; going?: StoppedItem[]; tell?: string };
 /** What the page gets: the list without the bookkeeping. `unsaved`: it isn't on disk, so closing now would lose it. */
 export type HeadingOutView = { on: boolean; sendTo: string; unsaved?: boolean; damaged?: string; items: (Pick<StoppedItem, "id" | "channelId" | "chat" | "agentId" | "kind" | "what" | "where" | "state" | "jobId" | "resumed" | "carryOn"> & { unsure?: boolean })[] };
 
@@ -82,6 +85,7 @@ export function readHeadingOut(): HeadingOut {
     items,
     ...(typeof h?.sendTo === "string" && { sendTo: h.sendTo }),
     ...(typeof h?.damaged === "string" && { damaged: h.damaged }),
+    ...(h?.on === true && typeof h.tell === "string" && { tell: h.tell }),
     since: h?.on === true && typeof h.since === "number" ? h.since : Date.now(),
   };
   if (!bad) return out;
@@ -147,7 +151,7 @@ export const OUT_NOTE = `${USER_NAME} is heading out and Harmonia is about to cl
 /** To a running job. */
 export const SAVE_PROMPT =
   `[From Harmonia] ${USER_NAME} is heading out, and this computer is about to sleep or shut down. Stop at the next safe point, within a few minutes: start nothing new, leave your files on disk as they are, and stop what you left running. ` +
-  `Then end with a short report: what's done, what's left, and anything half done and where. Start it with PAUSED, or with FINISHED if nothing is left. ` +
+  `Then end with a short report. Start it with PAUSED, or with FINISHED if nothing is left. Then a line "Done: …" and a line "Left: …", a short sentence each, then the details, with anything half done and where. ` +
   `This approves nothing: don't commit, push, send or do anything else new. You'll be continued from here later.`;
 
 /** To a teammate with something waiting, once you're back. */
@@ -189,4 +193,58 @@ export function listMessage(items: StoppedItem[]): string {
     return `- **${i.chat}** · ${i.agentId ? nameOf(i.agentId) : "nobody yet"} · ${i.what} (${unsure(i) ? "may not be finished" : STATE_WORDS[i.state]})${allowed}\n  ${clip(whereOf(i).replace(/\s+/g, " ").trim(), 600)}`;
   });
   return `${USER_NAME} is back. This stopped when Harmonia closed, and nothing here has been resumed:\n\n${rows.join("\n")}\n\nGo over it with ${USER_NAME}: what to pick up, and what can wait. Each job is continued by its own teammate, in its own chat.`;
+}
+
+/** `where` of what you stopped yourself. */
+export const STOPPED_BY_YOU = "You stopped it.";
+
+const jobName = (i: StoppedItem) => `**${i.jobId}** (${i.what.replace(/^Job \S+: /, "")})`;
+
+/** What a teammate says in a chat when its jobs there are asked to stop. */
+export const closingText = (jobs: StoppedItem[]) =>
+  jobs.length === 1 ? `Closing ${jobName(jobs[0])}, saving where I am.` : `Closing ${jobs.length} jobs, saving where I am:\n${jobs.map((i) => `- ${jobName(i)}`).join("\n")}`;
+
+const flat = (s: string, n: number) => {
+  const one = s.replace(/\s*\n[ \t]*[-*•][ \t]+/g, "; ").replace(/\s+/g, " ").replace(/^(?:;|[-*•])\s+/, "").trim();
+  return one.length > n ? `${one.slice(0, n - 1).trimEnd()}…` : one;
+};
+
+/**
+ * What's done and what's left, from the lines SAVE_PROMPT asks for. A report without them is cut short instead: the full
+ * one is on the job's card and in the list.
+ */
+export function shortReport(report: string): string {
+  // From the label to the next one, or to an empty line that has something before it.
+  const part = (label: string) => report.match(new RegExp(`^[*_#> \\t-]*${label}\\b[*_]*:[*_]*\\s*(\\S[^]*?)(?=\\n[*_#> \\t-]*(?:Done|Left)\\b[*_]*:|\\n\\s*\\n|$(?![^]))`, "im"))?.[1];
+  const done = part("Done");
+  const left = part("Left");
+  if (!done && !left) return flat(report, 500);
+  return [done && `Done: ${flat(done, 300)}`, left && `Left: ${flat(left, 300)}`].filter(Boolean).join("\n");
+}
+
+/** What it says once they're closed: what's done and left, or plainly that it doesn't know. */
+export const closedText = (jobs: StoppedItem[]) => jobs.map(closedJob).join("\n\n");
+
+const lastStep = (i: StoppedItem) => flat(i.where.replace(/^Last seen: /, ""), 300);
+
+function closedJob(i: StoppedItem): string {
+  const name = jobName(i);
+  if (i.state === "cut") return `${name} didn't stop in time, so it was closed where it was, without a report. The last step I know of: ${lastStep(i)}`;
+  if (i.silent) return `${name} is closed, but it left no report. The last step I know of: ${lastStep(i)}`;
+  if (i.state === "failed") return `${name} failed before it could stop: ${flat(i.where, 300)}`;
+  if (i.where === STOPPED_BY_YOU) return `${name} is closed: you stopped it.`;
+  const how = unsure(i)
+    ? `is closed, but may not be finished: ${i.left!.join(", ")} was still running.`
+    : i.state === "card"
+      ? `is closed. It needs your OK for ${i.needs?.join(", ") || "something"}: the card is in this chat.`
+      : i.state === "done"
+        ? "is closed, and had ended by itself."
+        : "is closed.";
+  return `${name} ${how}\n${shortReport(i.where)}`;
+}
+
+/** Once, when everything has stopped and the list is on disk. A reply that was cut off is only named here. */
+export function allClosedText(items: StoppedItem[]): string {
+  const cut = items.filter((i) => i.kind === "reply" && i.state === "cut").map((i) => `${nameOf(i.agentId)}'s reply in ${i.chat}`);
+  return `Everything is closed and saved. It's safe to close Harmonia.${cut.length ? ` Cut off before the end: ${cut.join(", ")}.` : ""}`;
 }

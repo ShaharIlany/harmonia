@@ -96,7 +96,7 @@
   $("out-btn").addEventListener("click", async () => {
     if (out().on) return openList();
     try {
-      S.headingOut = await api("/api/heading-out", {});
+      S.headingOut = await api("/api/heading-out", { channelId: S.view === "channel" ? S.current : undefined }); // it hears when all is closed
       render();
     } catch (err) {
       toast(err.message);

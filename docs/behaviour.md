@@ -245,6 +245,20 @@ Jobs and memories stay.
   whoever is left is stopped, with the last known step in the list.
   Click the bar for the list: chat, teammate, what stopped, where it was, or
   that it failed.
+  - Each teammate with a running job says in that job's chat that it's closing
+    it, and once it has stopped, that it's closed, with what's done and what's
+    left in short (the lines the job gave when it was asked to stop; the whole
+    report is on its card and in the list). One that didn't stop in time, failed
+    or left no report says that. Several jobs of one teammate in a chat share
+    the two messages. When everything has stopped and the list is saved, the chat
+    you pressed the button in says it's safe to close, and names replies that were
+    cut off (with no chat open, it's the first chat that had something going). A
+    linked Slack channel gets all of these. Harmonia writes them itself: no model
+    run, nobody is woken, and they don't count towards the pause. What it couldn't
+    say because the app closed comes at the next start.
+  - A job can only read that it should stop between two tool calls, so one in the
+    middle of a long command stops when that ends, or after the 5 minutes. It posts
+    no progress updates meanwhile.
   - While it's on, you can write as usual, and the teammates answer briefly.
     No job starts or goes on, whoever asks (a teammate, a card, Try again,
     Slack, MCP). Allow on a card is kept, and the job goes on with it later.
