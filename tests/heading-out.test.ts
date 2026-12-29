@@ -1093,6 +1093,25 @@ test("a job that didn't stop in time, or said nothing, is told as it is, once it
   expect(closedText([{ ...file().items[0], state: "paused", silent: true, where: "ran ls" }])).toBe("**j1** (Deaf) is closed, but it left no report. The last step I know of: ran ls");
 }, 20_000);
 
+test("the closed message is built from the report the job saved, and comes for one stopped when the time ran out, too", async () => {
+  const t = team();
+  t.saveWithin = 3000;
+  const ch = createChannel("out-say-both", tmp);
+  t.startJob(ch, "murphy", { title: "Saves", brief: "stub-slow" });
+  t.startJob(ch, "murphy", { title: "Deaf", brief: "stub-slow stub-deaf" });
+  await until(() => working(ch));
+  t.headOut(ch.id);
+  await until(() => ch.jobs[0].status === "stopped");
+  expect(steps(ch.id)).toEqual(["murphy closing"]); // the other one hasn't stopped
+  await until(() => steps(ch.id).length === 3);
+  expect(steps(ch.id)).toEqual(["murphy closing", "murphy closed", "system all"]);
+  const { shortReport } = await import("../heading-out");
+  const [first, second] = notes(ch.id)[1].text.split("\n\n");
+  expect(ch.jobs[0].report).toContain("(stub)");
+  expect(first).toBe(`**j1** (Saves) is closed.\n${shortReport(ch.jobs[0].report!)}`);
+  expect(second).toStartWith("**j2** (Deaf) didn't stop in time, so it was closed where it was, without a report. The last step I know of: ");
+}, 20_000);
+
 test("killed or restarted halfway: each message comes once, the missing ones at the next start", async () => {
   const t = team();
   const ch = createChannel("out-say-again", tmp);
