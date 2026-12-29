@@ -27,7 +27,7 @@
     if (d.toDateString() === new Date().toDateString()) return "Today";
     return d.toDateString() === y.toDateString() ? "Yesterday" : DAY.format(d);
   };
-  const dayNode = (d) => el(`<div class="day"><span>${dayName(d)}</span></div>`);
+  const dayNode = (d) => Object.assign(el(`<div class="day"><span>${dayName(d)}</span></div>`), { at: d });
   const STATUS = { running: ["Running", "run"], done: ["Done", "ok"], failed: ["Failed", "bad"], stopped: ["Stopped", "off"], blocked: ["Needs permission", "warn"], gone: ["Not kept", "off"] };
 
   const POLL_MS = 1500;
@@ -99,7 +99,8 @@
       const pend = box.querySelector(".pending");
       if (mate) {
         result(box, mate.entry);
-        mate.node.remove();
+        const row = mate.node.parentNode; // its day box goes with it, or a day line stays with nothing under it
+        (row.className === "tx-day" ? row : mate.node).remove();
         orphans.delete(e.id);
         pend.remove();
       } else pending.set(e.id, { box, pend });
@@ -151,7 +152,9 @@
           if (!box.open || nested.has(id)) return;
           const inner = el(`<div class="tx-list tx-nested"></div>`);
           box.append(inner);
-          const f = feed(inner, { ch: o.ch, job: o.job, sub: agentId, agent, nested: true });
+          const called = box.querySelector("summary > .tx-time");
+          const since = called ? new Date(called.dateTime).toDateString() : undefined;
+          const f = feed(inner, { ch: o.ch, job: o.job, sub: agentId, agent, nested: true, since });
           nested.set(id, f);
           if (!pending.has(id)) f.finish(); // its call already has its result: read what's there and stop
         });
@@ -173,29 +176,19 @@
     function add(entries, from, front) {
       const kind = lastKind;
       const made = pieces(entries, from).map((p) => {
-        // first, last: the days of its first and last timed lines. head: the day line above the first, when it needs one.
-        const chunk = { from: p.from, nodes: [], ids: [], tools: [], prompts: 0, first: undefined, last: undefined, head: undefined, at: undefined };
+        const chunk = { from: p.from, nodes: [], ids: [], tools: [], prompts: 0 };
         const frag = document.createDocumentFragment();
         for (const e of p.entries) {
           const n = node(e, chunk);
           if (!n) continue;
           if (e.k === "tool") chunk.tools.push({ id: e.id, box: n });
-          // A day line goes in a wrapper with the entry it stands above, so the page's entries stay one child each.
+          // A timed entry sits in a box that days() can put a day line in, so the page keeps one child per entry.
           const d = when(e);
           let row = n;
           if (d) {
-            const day = d.toDateString();
-            if (day !== chunk.last) {
-              row = el(`<div class="tx-day"></div>`);
-              row.append(n);
-              if (chunk.first) row.prepend(dayNode(d));
-              else {
-                chunk.first = day;
-                chunk.at = row;
-                chunk.head = dayNode(d);
-              }
-              chunk.last = day;
-            }
+            row = el(`<div class="tx-day"></div>`);
+            row.append(n);
+            row.at = d;
           }
           chunk.nodes.push(row);
           frag.append(row);
@@ -216,15 +209,17 @@
       days();
     }
 
-    // Whether a chunk opens a new day depends on the one above it, which comes and goes (Load earlier, the cap). A
-    // subagent's steps sit under their call's time, so they only get a line where they cross midnight.
+    // Whether an entry opens a new day depends on what is above it, which comes and goes (Load earlier, the cap). A
+    // subagent's steps start from their call's day.
     function days() {
-      let day = o.nested ? chunks.find((c) => c.first)?.first : undefined;
-      for (const c of chunks) {
-        if (!c.first) continue;
-        if (c.first === day) c.head.remove();
-        else if (!c.head.isConnected) c.at.prepend(c.head);
-        day = c.last;
+      let day = o.since;
+      for (const row of items.children) {
+        if (!row.at) continue;
+        const d = row.at.toDateString();
+        const line = row.firstChild?.className === "day" ? row.firstChild : null;
+        if (d === day) line?.remove();
+        else if (!line) row.prepend(dayNode(row.at));
+        day = d;
       }
     }
 
@@ -435,6 +430,13 @@
     const view = el(`<div class="tx-view"></div>`);
     view.append(head, list);
     root.replaceChildren(view);
+    // "Today" turns into "Yesterday" with nothing new to draw. A timer overdue after sleep runs on waking.
+    const clock = setInterval(() => {
+      for (const line of root.querySelectorAll(".day")) {
+        const name = dayName(line.at);
+        if (line.textContent !== name) line.firstChild.textContent = name;
+      }
+    }, 1000);
     const f = feed(list, {
       ch: o.ch,
       job: o.job,
@@ -447,6 +449,7 @@
     });
     return {
       destroy() {
+        clearInterval(clock);
         f.destroy();
         root.replaceChildren();
       },

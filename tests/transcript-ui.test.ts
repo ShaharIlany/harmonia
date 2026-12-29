@@ -266,3 +266,59 @@ test.skipIf(!has)("every timed line shows its time, with a day line where the da
   expect(await lines()).toEqual([1, "day"]);
   page.close();
 }, 60_000);
+
+// Day lines past midnight. The page's clock is moved on, not waited for.
+const dayOf = (day: number, h: number, m: number, s = 0) => new Date(2026, 2, day, h, m, s).toISOString();
+const said = (s: string, timestamp: string) => JSON.stringify({ type: "assistant", timestamp, message: { role: "assistant", content: [{ type: "text", text: s }] } }) + "\n";
+const used = (id: string, name: string, input: object, timestamp: string) => JSON.stringify({ type: "assistant", timestamp, message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] } }) + "\n";
+const came = (id: string, timestamp: string) => JSON.stringify({ type: "user", timestamp, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } }) + "\n";
+/** A list's lines in order: a day line by its name, an entry by its time, and "" for an empty box left behind. */
+const linesOf = (list: string) => `[...document.querySelector('${list}').children].flatMap((x) => { const d = x.querySelector(':scope > .day'), t = x.querySelector('.tx-time'); return [...(d ? [d.textContent] : []), t?.textContent ?? '']; })`;
+
+test.skipIf(!has)("a page left open past midnight renames its day lines, with or without a new step", async () => {
+  const { job, file, ch } = await doneJob();
+  const now = new Date();
+  const at = (day: number, m: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, 0, m).toISOString();
+  writeFileSync(file, said("one", at(0, 0)));
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1200);
+  expect(await page.ev(linesOf(".tx-items"))).toEqual(["Today", "00:00"]);
+  await page.ev(`(() => { const D = Date, day = 864e5; window.Date = class extends D { constructor(...a) { super(...(a.length ? a : [D.now() + day])); } }; })()`);
+  await sleep(1500);
+  expect(await page.ev(linesOf(".tx-items"))).toEqual(["Yesterday", "00:00"]);
+  appendFileSync(file, said("two", at(1, 1)));
+  for (let i = 0; i < 40 && (await page.ev(linesOf(".tx-items"))).length < 4; i++) await sleep(250);
+  expect(await page.ev(linesOf(".tx-items"))).toEqual(["Yesterday", "00:00", "Today", "00:01"]);
+  page.close();
+}, 30_000);
+
+test.skipIf(!has)("a subagent's steps get a day line when they are on a later day than their call", async () => {
+  const { job, file, ch } = await doneJob();
+  const steps = join(file.slice(0, -".jsonl".length), "subagents", "agent-a1b2c3d4e5.jsonl");
+  writeFileSync(file, used("toolu_sub", "Agent", { description: "look" }, dayOf(2, 23, 59, 59)) + came("toolu_sub", dayOf(3, 0, 2)));
+  const inside = async (day: number) => {
+    writeFileSync(steps, said("first", dayOf(day, 0, 0)) + said("second", dayOf(day, 0, 1)));
+    const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+    await sleep(1200);
+    await page.ev(`document.querySelector('.tx-tool[data-sub]').open = true`);
+    await sleep(1200);
+    const got = await page.ev(linesOf(".tx-nested .tx-items"));
+    page.close();
+    return got;
+  };
+  expect(await inside(3)).toEqual(["Tuesday, March 3", "00:00", "00:01"]);
+  expect(await inside(2)).toEqual(["00:00", "00:01"]); // the call's own day: its line above says it
+}, 30_000);
+
+test.skipIf(!has)("a result that moves up into its call leaves no day line behind", async () => {
+  const { job, file, ch } = await doneJob();
+  // Over 2 MB, and the first page begins at the result: the call, a long line, is in the one before.
+  writeFileSync(file, used("t1", "Bash", { command: "x".repeat(200_000) }, dayOf(2, 23, 59)) + came("t1", dayOf(3, 0, 1)) + said("y".repeat(19_000), dayOf(3, 0, 2)).repeat(100));
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1500);
+  expect((await page.ev(linesOf(".tx-items"))).slice(0, 3)).toEqual(["Tuesday, March 3", "00:01", "00:02"]);
+  await page.ev(`document.querySelector('.tx-earlier').click()`);
+  await sleep(1000);
+  expect((await page.ev(linesOf(".tx-items"))).slice(0, 4)).toEqual(["Monday, March 2", "23:59", "Tuesday, March 3", "00:02"]);
+  page.close();
+}, 30_000);
