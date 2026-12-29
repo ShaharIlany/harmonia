@@ -21,7 +21,7 @@ import { RULES, APPROVALS, TEAM_RULES_FILE, chatPrompt, chatTitle, composeBrief,
 import { HOLD_ON_AFTER, EMOJI_ONLY, NO_REPLY, allowCovers, bubbles, catchUpLines, clip, keepLanguage, line, placeOf, replyText, reportInChat, shownAs, time } from "./lines";
 import { STATUS_EVERY_MS, etaWarning, readEta } from "./eta";
 import { statusPrompt } from "./status-prompt";
-import { BACK_NOTE, BACK_PROMPT, OUT_NOTE, OUT_REFUSED, SAVE_PROMPT, SAVE_WITHIN, STOPPED_BY_YOU, allClosedText, closedText, closingText, goesOn, headingOutView, isOpen, listMessage, readHeadingOut, savedReport, unsure, writeHeadingOut, type HeadingOutView, type Route, type StoppedItem } from "./heading-out";
+import { BACK_NOTE, BACK_PROMPT, JUST_STARTED, OUT_NOTE, OUT_REFUSED, SAVE_PROMPT, SAVE_WITHIN, STOPPED_BY_YOU, allClosedText, closedText, closingText, goesOn, headingOutView, isOpen, listMessage, noWords, readHeadingOut, savedReport, unsure, writeHeadingOut, type HeadingOutView, type Route, type StoppedItem } from "./heading-out";
 import {
   CLAUDE_PERMISSION_MODE,
   addMessage,
@@ -664,7 +664,7 @@ export class Team {
         if (item.again && ch && item.agentId && !(item.kind === "job" && goesOn(item)) && isOpen(item)) this.unread(ch, item.agentId, item.seen);
         delete item.again;
       }
-      this.cutSaving();
+      this.cutSaving("closed");
       // The app died between sending the list and clearing it: the message is there, so it was sent. What came in after it is added.
       const dm = [...channels.values()].find((c) => c.dm && messages.get(c.id)?.some((m) => m.meta?.headingOut !== undefined && m.meta.headingOut === this.out.since));
       if (dm) this.sendStopped(dm);
@@ -883,7 +883,7 @@ export class Team {
         // Asked to stop before (you were back for a moment), and still at it: it's the same stop, so it isn't asked again.
         const prev = this.outJobs.get(job);
         const over = this.isOver(job);
-        const item = this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: this.lastStep(job), state: prev?.cut && !over ? "cut" : "saving", ...(over && { over, left: this.leftOpen(job) }), ...(prev?.item.allow && { allow: prev.item.allow }), ...(ch.status !== "archived" && { told: true }) });
+        const item = this.addItem(ch, job.agentId, { kind: "job", jobId: job.id, what, where: this.lastStep(job), said: job.lastText ?? "", state: prev?.cut && !over ? "cut" : "saving", ...(prev?.cut && { why: prev.item.why }), ...(over && { over, left: this.leftOpen(job) }), ...(prev?.item.allow && { allow: prev.item.allow }), ...(ch.status !== "archived" && { told: true }) });
         this.goOn.delete(job);
         this.outJobs.set(job, { ...(prev ?? { asked: crypto.randomUUID() }), item });
         if (this.answered.has(job)) this.closeAnswered(ch, job);
@@ -894,7 +894,7 @@ export class Team {
     // Nothing to wait for: the bar is green at once, and there's nothing to say. With no chat open, the first one that had something going.
     const going = this.out.items.filter(this.stillClosing).map((i) => i.channelId);
     if (going.length) this.out.tell = [pressedIn, ...going].find((id) => id && channels.has(id) && channels.get(id)!.status !== "archived");
-    if (this.saving().length) this.saveTimer = setTimeout(() => this.safely(() => this.cutSaving()), this.saveWithin);
+    if (this.saving().length) this.saveTimer = setTimeout(() => this.safely(() => this.cutSaving("time")), this.saveWithin);
     this.saveOut();
     this.emitSessions();
   }
@@ -933,8 +933,21 @@ export class Team {
     else stop();
   }
 
+  /** The newest thing the job said or did. What it said in an earlier run isn't that. */
   private lastStep(job: Job) {
-    return (job.lastText || this.jobLogs.get(job)?.at(-1) || (job.activity ? `Last seen: ${job.activity}` : "Had only just started.")).trim();
+    const step = this.jobLogs.get(job)?.findLast((s) => !/^(?:result|error): /.test(s));
+    if (step?.startsWith("said: ") && job.lastText?.trim()) return job.lastText.trim();
+    // Its tool calls, and its subagents', are its activity too.
+    if (job.activity && job.activity !== "starting") return `Last seen: ${job.activity}`;
+    return step ?? (job.lastText?.trim() ? `${JUST_STARTED} Before that: ${job.lastText.trim()}` : JUST_STARTED);
+  }
+
+  /** Kept as it goes while it's closing, should the Mac die before the report. */
+  private keepStep(job: Job) {
+    const out = this.outJobs.get(job);
+    if (!out || out.cut) return;
+    out.item.said = job.lastText ?? "";
+    this.settle(out.item, "saving", this.lastStep(job));
   }
 
   private parkUnsettled() {
@@ -990,11 +1003,12 @@ export class Team {
     this.settle(item, "paused");
   }
 
-  /** Time's up, or the app is closing: what hasn't stopped is stopped now, and its last known step is its line. */
-  private cutSaving() {
+  /** Time's up, you sent the list, or the app is closing or was: what hasn't stopped is stopped now, and its last known step is its line. */
+  private cutSaving(why: StoppedItem["why"]) {
     clearTimeout(this.saveTimer);
     for (const item of this.saving()) {
       item.state = "cut";
+      item.why = why;
       const ch = channels.get(item.channelId);
       if (!ch) continue;
       if (item.kind === "reply") {
@@ -1014,12 +1028,15 @@ export class Team {
         item.state = "done";
         // Nobody will be here when it ends, so its last words are its report.
         if (this.closing || !run) {
-          const report = asked?.read ? savedReport(job.lastText ?? "").report : job.lastText || item.where;
+          const saved = savedReport(job.lastText ?? "");
+          const report = asked?.read ? saved.report || noWords(saved.finished) : job.lastText || item.where;
           Object.assign(job, { status: "done", activity: undefined, endedAt: Date.now(), report });
           item.where = clip(report, 4000);
           item.events = [`[${time(Date.now())}] (event) Your job ${job.id} "${job.title}" finished just before Harmonia closed.${this.leftNote(item.left)} Its report:\n${reportInChat(report, job.id)}`];
         }
       } else if (asked) asked.cut = true;
+      // Harmonia was killed, and the job had said more by then than the list has.
+      else if (!run && job.lastText && item.said !== undefined && item.said !== job.lastText) item.where = clip(job.lastText, 4000);
       run?.stop();
     }
     saveChannels();
@@ -1035,7 +1052,7 @@ export class Team {
   /** An update restarts the app while it's on: the list keeps what's still at work, and the next build only shows it. */
   private closeHeadingOut() {
     this.closing = true;
-    this.cutSaving();
+    this.cutSaving("closed");
     for (const [agentId, b] of this.busy) {
       const ch = channels.get(b.channelId);
       if (!ch || b.item) continue;
@@ -1156,7 +1173,7 @@ export class Team {
   sendStopped(dm: Channel): string | undefined {
     if (!this.out.on) return;
     delete this.out.tell; // you're back: nothing is about to close
-    this.cutSaving(); // whoever is still saving stops now, so the list is complete
+    this.cutSaving("sent"); // whoever is still saving stops now, so the list is complete
     this.tellClosed(true);
     const items = this.out.items.filter(isOpen);
     if (items.length) {
@@ -1924,6 +1941,7 @@ export class Team {
       onActivity: (s) => {
         job.activity = s;
         this.emitJob(ch, job);
+        this.keepStep(job);
       },
       onText: (t) => {
         job.lastText = t;
@@ -2064,7 +2082,7 @@ export class Team {
           out.item.needs = job.status === "blocked" ? this.pendingRules(ch, job.id) : undefined;
           out.item.left = left;
           out.item.events = this.takeEvents(ch, job.agentId); // its report to the chat side waits in the list
-          this.settle(out.item, job.status === "blocked" ? "card" : job.status === "failed" ? "failed" : "done", stopped ? STOPPED_BY_YOU : text);
+          this.settle(out.item, job.status === "blocked" ? "card" : job.status === "failed" ? "failed" : "done", stopped && job.status !== "done" ? STOPPED_BY_YOU : text.trim() || noWords(!!out.read && saved.finished));
         }
         if (more.length && stopped)
           this.queueEvent(ch, job.agentId, `${USER_NAME} allowed ${more.join(", ")} before job ${job.id} "${job.title}" was stopped, so it hasn't used that. The approval holds if you continue the job.`);
@@ -2118,8 +2136,7 @@ export class Team {
     log.push(flat.length > 600 ? flat.slice(0, 599) + "…" : flat);
     if (log.length > 60) log.splice(0, log.length - 60);
     this.jobLogs.set(job, log);
-    const out = this.outJobs.get(job);
-    if (out && !out.cut) this.settle(out.item, "saving", this.lastStep(job)); // kept as it goes, should the Mac die before the report
+    this.keepStep(job);
   }
 
   /**

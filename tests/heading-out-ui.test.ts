@@ -73,3 +73,9 @@ test("what couldn't be resumed has a Close button, and nothing else to press", a
   p.openList();
   expect(p.el("out-resume").hidden).toBe(false);
 });
+
+test("the bar says it too when something was closed without being saved", () => {
+  const p = page({ on: true, sendTo: "emily", items: [item({}), item({ state: "failed", lost: true })] });
+  expect(p.green()).toBe(true);
+  expect(p.text()).toBe("All closed, safe to close. 1 not saved");
+});

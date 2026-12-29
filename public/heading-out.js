@@ -16,7 +16,10 @@
     if (trouble()) return trouble();
     const all = out().items.length;
     const n = saving();
-    return n ? `Heading out: ${all - n} of ${all} stopped, ${n} still saving` : "All saved, safe to close";
+    if (n) return `Heading out: ${all - n} of ${all} stopped, ${n} still saving`;
+    // The same ones the last message in the chat names (allClosedText).
+    const lost = out().items.filter((i) => i.lost).length;
+    return lost ? `All closed, safe to close. ${lost} not saved` : "All saved, safe to close";
   }
 
   function render() {

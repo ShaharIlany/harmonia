@@ -40,6 +40,8 @@ export type StoppedItem = {
   again?: boolean; // that happened: what its teammate had read by then is new again
   told?: boolean; // a job whose teammate said in its chat that it's closing: it says there when it's closed, too
   silent?: boolean; // a job that stopped without a report: `where` is only its last known step
+  why?: "time" | "sent" | "closed"; // cut: the time ran out, you sent the list, or Harmonia closed
+  said?: string; // the job's latest words when `where` was written, to tell whether it has said more since
 };
 
 /** What a message of yours says about who it's for (Team.coordinate). */
@@ -52,7 +54,7 @@ export type Route = { waitingOn?: string; addressed?: string[]; asked?: string[]
  */
 export type HeadingOut = { on: boolean; since?: number; items: StoppedItem[]; sendTo?: string; damaged?: string; going?: StoppedItem[]; tell?: string };
 /** What the page gets: the list without the bookkeeping. `unsaved`: it isn't on disk, so closing now would lose it. */
-export type HeadingOutView = { on: boolean; sendTo: string; unsaved?: boolean; damaged?: string; items: (Pick<StoppedItem, "id" | "channelId" | "chat" | "agentId" | "kind" | "what" | "where" | "state" | "jobId" | "resumed" | "carryOn"> & { unsure?: boolean })[] };
+export type HeadingOutView = { on: boolean; sendTo: string; unsaved?: boolean; damaged?: string; items: (Pick<StoppedItem, "id" | "channelId" | "chat" | "agentId" | "kind" | "what" | "where" | "state" | "jobId" | "resumed" | "carryOn"> & { unsure?: boolean; lost?: boolean })[] };
 
 export const HEADING_OUT_FILE = join(DATA, "heading-out.json");
 
@@ -127,6 +129,15 @@ export const sendToDefault = (h: HeadingOut) => (h.sendTo && teammate(h.sendTo) 
 /** A job that had answered, with something it started still running: a dev server, or tests it wanted to look at. */
 export const unsure = (i: StoppedItem) => i.state === "done" && !!i.left?.length;
 
+/** `where` of what you stopped yourself. */
+export const STOPPED_BY_YOU = "You stopped it.";
+
+/** `where` of a job whose last answer was empty, or only the word FINISHED. */
+export const noWords = (finished: boolean) => (finished ? "It said it's finished, and nothing more." : "It ended without saying anything.");
+
+/** It has no report of its own to go by. The bar and the last message both count these, so they say the same. */
+export const lost = (i: StoppedItem) => i.state === "cut" || i.state === "failed" || !!i.silent || i.where === STOPPED_BY_YOU;
+
 /** Where it was, after what it still needs from you: that changes with each card you answer. */
 const whereOf = (i: StoppedItem) =>
   i.needs?.length ? `Needs your OK for ${i.needs.join(", ")}: the card is in its chat.\n${i.where}` : unsure(i) ? `Still running when it was stopped: ${i.left!.join(", ")}.\n${i.where}` : i.where;
@@ -138,7 +149,7 @@ export const headingOutView = (h: HeadingOut, unsaved = false): HeadingOutView =
   ...(h.damaged && { damaged: h.damaged }),
   items: h.items.map((i) => {
     const { id, channelId, chat, agentId, kind, what, state, jobId, resumed, carryOn } = i;
-    return { id, channelId, chat, agentId, kind, what, where: whereOf(i), state, jobId, resumed, ...(unsure(i) && { unsure: true, carryOn }) };
+    return { id, channelId, chat, agentId, kind, what, where: whereOf(i), state, jobId, resumed, ...(unsure(i) && { unsure: true, carryOn }), ...(lost(i) && { lost: true }) };
   }),
 });
 
@@ -195,56 +206,131 @@ export function listMessage(items: StoppedItem[]): string {
   return `${USER_NAME} is back. This stopped when Harmonia closed, and nothing here has been resumed:\n\n${rows.join("\n")}\n\nGo over it with ${USER_NAME}: what to pick up, and what can wait. Each job is continued by its own teammate, in its own chat.`;
 }
 
-/** `where` of what you stopped yourself. */
-export const STOPPED_BY_YOU = "You stopped it.";
+/** Hebrew or Arabic in an English line, in its own direction: with Latin words in it, it would read out of order. */
+const own = (s: string) => (/[\u0590-\u08ff]/.test(s) ? `\u2068${s}\u2069` : s);
 
-const jobName = (i: StoppedItem) => `**${i.jobId}** (${i.what.replace(/^Job \S+: /, "")})`;
+const jobName = (i: StoppedItem) => `**${i.jobId}** (${own(i.what.replace(/^Job \S+: /, ""))})`;
 
 /** What a teammate says in a chat when its jobs there are asked to stop. */
 export const closingText = (jobs: StoppedItem[]) =>
   jobs.length === 1 ? `Closing ${jobName(jobs[0])}, saving where I am.` : `Closing ${jobs.length} jobs, saving where I am:\n${jobs.map((i) => `- ${jobName(i)}`).join("\n")}`;
 
-const flat = (s: string, n: number) => {
-  const one = s.replace(/\s*\n[ \t]*[-*•][ \t]+/g, "; ").replace(/\s+/g, " ").replace(/^(?:;|[-*•])\s+/, "").trim();
-  return one.length > n ? `${one.slice(0, n - 1).trimEnd()}…` : one;
-};
+/** On one line: without heading marks, and with the items of a list after each other. */
+const flat = (s: string) => s.replace(/^[ \t]*#+[ \t]+/gm, "").replace(/\s*\n[ \t]*[-*•][ \t]+/g, "; ").replace(/\s+/g, " ").replace(/^(?:;|[-*•])\s+/, "").trim();
+const cutTo = (s: string, n: number) => own(s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
 /**
- * What's done and what's left, from the lines SAVE_PROMPT asks for. A report without them is cut short instead: the full
- * one is on the job's card and in the list.
+ * What's done and what's left in a report, from the lines SAVE_PROMPT asks for ("Done: …", or as a heading). A part goes
+ * on over the empty lines in a list, and ends at the next label or heading, or at a new paragraph. `more`: the report
+ * says more than these two.
  */
-export function shortReport(report: string): string {
-  // From the label to the next one, or to an empty line that has something before it.
-  const part = (label: string) => report.match(new RegExp(`^[*_#> \\t-]*${label}\\b[*_]*:[*_]*\\s*(\\S[^]*?)(?=\\n[*_#> \\t-]*(?:Done|Left)\\b[*_]*:|\\n\\s*\\n|$(?![^]))`, "im"))?.[1];
-  const done = part("Done");
-  const left = part("Left");
-  if (!done && !left) return flat(report, 500);
-  return [done && `Done: ${flat(done, 300)}`, left && `Left: ${flat(left, 300)}`].filter(Boolean).join("\n");
+function parts(report: string): { done?: string; left?: string; more: boolean } {
+  const found: { done?: string; left?: string } = {};
+  let at: "done" | "left" | undefined;
+  let gap = false; // after an empty line
+  let more = false;
+  // "Done: this. Left: that." on one line is two.
+  for (const line of report.replace(/([.;!)])[ \t]+(?=[*_]*(?:Done|Left)[*_]*:)/g, "$1\n").split("\n")) {
+    const label = line.match(/^[\s>*_-]*(?:#+[ \t]+)?[*_]*(Done|Left)[*_]*:[*_]*(.*)$/i) ?? line.match(/^\s*(?:#+[ \t]+[*_]*|\*\*|__)(Done|Left)[*_]*()\s*$/i);
+    if (label) {
+      at = label[1].toLowerCase() as "done" | "left";
+      found[at] = `${found[at] ? `${found[at]}\n` : ""}${label[2].trim()}`;
+      gap = false;
+    } else if (!line.trim()) gap = true;
+    else {
+      const goesWith = /^(?:\s+\S|[-*•+][ \t]|\d+[.)][ \t])/.test(line);
+      if (at && (/^\s*#+[ \t]/.test(line) || (gap && found[at] && !goesWith))) at = undefined;
+      if (at) found[at] += `\n${line}`;
+      else more = true;
+      gap = false;
+    }
+  }
+  return { done: flat(found.done ?? "") || undefined, left: flat(found.left ?? "") || undefined, more };
 }
 
-/** What it says once they're closed: what's done and left, or plainly that it doesn't know. */
+/** What's done and left, in short, and where the rest is if there's more. A report without those two is cut short instead. */
+export function shortReport(report: string): string {
+  const { done, left, more } = parts(report);
+  const all = flat(report);
+  const rows = done || left ? [done && `Done: ${cutTo(done, 300)}`, left && `Left: ${cutTo(left, 300)}`] : [cutTo(all, 500)];
+  const cut = done || left ? more || [done, left].some((s) => s && s.length > 300) : all.length > 500;
+  return [...rows, cut && "… The full report is on the job's card."].filter(Boolean).join("\n");
+}
+
+const CUT = {
+  time: "didn't stop in time, so it was closed where it was, without a report.",
+  sent: "was stopped when you sent the list, before it could report.",
+  closed: "was stopped because Harmonia closed, before it could report.",
+};
+
+/** `where` of a job that hadn't done anything yet: what comes after it is from an earlier run. */
+export const JUST_STARTED = "Had only just started.";
+
+const lastStep = (i: StoppedItem, n: number) =>
+  i.where.startsWith(JUST_STARTED) ? cutTo(flat(`It had${i.where.slice(3)}`), n) : `The last step I know of: ${cutTo(flat(i.where.replace(/^Last seen: /, "")), n)}`;
+
+/** What happened to a job that has no report to go by. */
+function lostText(i: StoppedItem, n: number): string {
+  if (i.state === "cut") return `${i.why ? CUT[i.why] : "was stopped before it could report."} ${lastStep(i, n)}`;
+  if (i.silent) return `is closed, but it left no report. ${lastStep(i, n)}`;
+  if (i.state === "failed") return `failed before it could stop: ${cutTo(flat(i.where), n)}`;
+  return "is closed: you stopped it.";
+}
+
+const needsText = (i: StoppedItem, where: string) => (i.needs?.length ? ` It needs your OK for ${i.needs.join(", ")}: the card is in ${where}.` : "");
+
+/** What a teammate says once its jobs in a chat are closed: what's done and left, or plainly that it doesn't know. */
 export const closedText = (jobs: StoppedItem[]) => jobs.map(closedJob).join("\n\n");
 
-const lastStep = (i: StoppedItem) => flat(i.where.replace(/^Last seen: /, ""), 300);
-
 function closedJob(i: StoppedItem): string {
-  const name = jobName(i);
-  if (i.state === "cut") return `${name} didn't stop in time, so it was closed where it was, without a report. The last step I know of: ${lastStep(i)}`;
-  if (i.silent) return `${name} is closed, but it left no report. The last step I know of: ${lastStep(i)}`;
-  if (i.state === "failed") return `${name} failed before it could stop: ${flat(i.where, 300)}`;
-  if (i.where === STOPPED_BY_YOU) return `${name} is closed: you stopped it.`;
+  const needs = needsText(i, "this chat");
+  if (lost(i)) return `${jobName(i)} ${lostText(i, 300)}${needs}`;
   const how = unsure(i)
     ? `is closed, but may not be finished: ${i.left!.join(", ")} was still running.`
-    : i.state === "card"
-      ? `is closed. It needs your OK for ${i.needs?.join(", ") || "something"}: the card is in this chat.`
-      : i.state === "done"
-        ? "is closed, and had ended by itself."
-        : "is closed.";
-  return `${name} ${how}\n${shortReport(i.where)}`;
+    : i.state === "done"
+      ? "is closed, and had ended by itself."
+      : "is closed.";
+  return `${jobName(i)} ${how}${needs}\n${shortReport(i.where)}`;
 }
 
-/** Once, when everything has stopped and the list is on disk. A reply that was cut off is only named here. */
+/** How many the last message names: with more, it says how many. */
+const NAMED = 10;
+
+/**
+ * Once, when everything has stopped and the list is on disk: what's left in each job, first the ones that have no report.
+ * A reply that was cut off is only named here.
+ */
 export function allClosedText(items: StoppedItem[]): string {
-  const cut = items.filter((i) => i.kind === "reply" && i.state === "cut").map((i) => `${nameOf(i.agentId)}'s reply in ${i.chat}`);
-  return `Everything is closed and saved. It's safe to close Harmonia.${cut.length ? ` Cut off before the end: ${cut.join(", ")}.` : ""}`;
+  let short = false; // something isn't said in full
+  const rows: { first: number; text: string }[] = [];
+  let finished = 0;
+  for (const i of items) {
+    if (i.kind === "reply" && lost(i)) rows.push({ first: 1, text: `${nameOf(i.agentId)} in ${i.chat}: ${i.where === STOPPED_BY_YOU ? "you stopped a reply." : "a reply was cut off before the end."}` });
+    if (i.kind !== "job") continue;
+    const who = `${nameOf(i.agentId)} in ${i.chat}: ${jobName(i)}`;
+    const needs = needsText(i, "that chat");
+    if (lost(i)) {
+      rows.push({ first: 0, text: `${who} ${lostText(i, 160)}${needs}` });
+      continue;
+    }
+    const { left, more } = parts(i.where);
+    if (i.state === "done" && !unsure(i) && (!left || /^(?:nothing|none)(?: else)?(?: is)?(?: left)?(?: to do)?\.?$/i.test(left))) {
+      finished++;
+      continue;
+    }
+    const says = left ?? flat(i.where);
+    if (more || says.length > 200) short = true;
+    const open = unsure(i) ? ` may not be finished: ${i.left!.join(", ")} was still running.` : "";
+    rows.push({ first: needs ? 1 : 2, text: `${who}${open || (needs ? "." : "")}${needs}${open || needs ? " " : ". "}${left ? "Left" : "Its report"}: ${cutTo(says, 200)}` });
+  }
+  rows.sort((a, b) => a.first - b.first);
+  const n = items.filter(lost).length;
+  const over = rows.length - NAMED;
+  return [
+    n ? `Everything is closed, but ${n} ${n === 1 ? "wasn't" : "weren't"} saved. It's safe to close Harmonia.` : "Everything is closed and saved. It's safe to close Harmonia.",
+    rows.length ? `\nWhat's left:\n${rows.slice(0, NAMED).map((r) => `- ${r.text}`).join("\n")}` : "",
+    over > 0 && `\nAnd ${over} more: the Heading out list in Harmonia has them all.`,
+    finished && `\n${finished} ${finished === 1 ? "job" : "jobs"} had finished.`,
+    short && "\n… The full reports are on the jobs' cards.",
+  ].filter(Boolean).join("\n");
 }

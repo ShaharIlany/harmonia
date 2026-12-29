@@ -247,15 +247,21 @@ Jobs and memories stay.
   that it failed.
   - Each teammate with a running job says in that job's chat that it's closing
     it, and once it has stopped, that it's closed, with what's done and what's
-    left in short (the lines the job gave when it was asked to stop; the whole
-    report is on its card and in the list). One that didn't stop in time, failed
-    or left no report says that. Several jobs of one teammate in a chat share
-    the two messages. When everything has stopped and the list is saved, the chat
-    you pressed the button in says it's safe to close, and names replies that were
-    cut off (with no chat open, it's the first chat that had something going). A
-    linked Slack channel gets all of these. Harmonia writes them itself: no model
-    run, nobody is woken, and they don't count towards the pause. What it couldn't
-    say because the app closed comes at the next start.
+    left in short (the lines the job gave when it was asked to stop), and what
+    it still needs your OK for. When that isn't all of the report, it ends with
+    "…" and says the whole one is on the job's card. A job that failed, left no
+    report or was cut off says that, with its last known step, and why it was cut
+    off: it didn't stop in time, you sent the list, or Harmonia closed. Several
+    jobs of one teammate in a chat share the two messages. When everything has
+    stopped and the list is saved, the chat you pressed the button in says it's
+    safe to close, and what's left in each job: teammate, chat, job, and what it
+    said is left. It names 10, first those that weren't saved (failed, cut off or
+    without a report), and says how many more there are. The bar counts the ones
+    not saved, too. It also names replies that were cut off. With no chat open, it's
+    the first chat that had something going. A linked Slack channel gets all of
+    these. Harmonia writes them itself: no model run, nobody is woken, and they
+    don't count towards the pause. What it couldn't say because the app closed
+    comes at the next start.
   - A job can only read that it should stop between two tool calls, so one in the
     middle of a long command stops when that ends, or after the 5 minutes. It posts
     no progress updates meanwhile.
