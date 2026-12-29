@@ -10,10 +10,10 @@ export type Entry = (
   | { k: "prompt"; text: string; ts?: string } // a user turn: the brief, a resume prompt, Harmonia's events
   | { k: "text"; text: string; ts?: string } // what the assistant said
   | { k: "tool"; id: string; name: string; summary: string; input: string; ts?: string } // input: JSON, clipped
-  | { k: "result"; id: string; text: string; isError: boolean; more: number } // more: characters cut off
-  | { k: "compact" } // the conversation was compacted here
+  | { k: "result"; id: string; text: string; isError: boolean; more: number; ts?: string } // more: characters cut off
+  | { k: "compact"; ts?: string } // the conversation was compacted here
   | { k: "note"; text: string } // something Harmonia says about the file itself
-) & { at?: number }; // at: the byte its line begins at, so the page can be cut between lines and "Load earlier" still meets it
+) & { at?: number }; // ts: the line's own timestamp, absent when it has none. at: the byte its line begins at, so the page can be cut between lines and "Load earlier" still meets it
 
 export type Page = {
   entries: Entry[];
@@ -119,8 +119,8 @@ function entriesOf(line: any, sub: boolean): Entry[] {
   // A subagent's steps show under its own tool call, from its own file. Older files keep them in this one: skip those.
   if (!sub && (line.isSidechain || line.parent_tool_use_id)) return [];
   if (line.isMeta) return [];
-  if (line.isCompactSummary) return [{ k: "compact" }];
   const ts = typeof line.timestamp === "string" ? line.timestamp : undefined;
+  if (line.isCompactSummary) return [{ k: "compact", ts }];
   const c = line.message?.content;
   const out: Entry[] = [];
   if (typeof c === "string") {
@@ -142,7 +142,7 @@ function entriesOf(line: any, sub: boolean): Entry[] {
       out.push({ k: "tool", id: b.id, name, summary: clip(clean(described.slice(name.length + 2)), CLIP.summary), input: clip(clean(input), CLIP.input), ts });
     } else if (b.type === "tool_result" && typeof b.tool_use_id === "string") {
       const text = clean(resultText(b.content));
-      out.push({ k: "result", id: b.tool_use_id, text: clip(text, CLIP.result), isError: !!b.is_error, more: Math.max(0, text.length - CLIP.result) });
+      out.push({ k: "result", id: b.tool_use_id, text: clip(text, CLIP.result), isError: !!b.is_error, more: Math.max(0, text.length - CLIP.result), ts });
     }
   }
   return out;

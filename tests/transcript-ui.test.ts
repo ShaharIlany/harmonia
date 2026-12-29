@@ -34,7 +34,7 @@ beforeAll(async () => {
   debug = port();
   base = `http://127.0.0.1:${p}`;
   server = Bun.spawn([process.execPath, "server.ts"], { cwd: ROOT, stdout: "ignore", stderr: "ignore", env: { ...process.env, PORT: String(p), HARMONIA_STUB: "1", HARMONIA_USER: "Alex", HARMONIA_DATA: join(tmp, "data"), HOME: join(tmp, "home"), USERPROFILE: join(tmp, "home") } });
-  chrome = Bun.spawn([CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", "--use-mock-keychain", `--remote-debugging-port=${debug}`, `--user-data-dir=${join(tmp, "profile")}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
+  chrome = Bun.spawn([CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", "--use-mock-keychain", `--remote-debugging-port=${debug}`, `--user-data-dir=${join(tmp, "profile")}`, "about:blank"], { stdout: "ignore", stderr: "ignore", env: { ...process.env, TZ: "UTC" } }); // bun test runs in UTC: so does the page
   for (let i = 0; i < 80; i++) {
     try {
       if ((await fetch(`${base}/`)).ok && (await fetch(`http://127.0.0.1:${debug}/json`)).ok) return;
@@ -236,3 +236,33 @@ test.skipIf(!has)("an empty subagent file opens to a line saying so; output bloc
   expect(await page.ev(`(() => { const o = document.querySelector('.tx-out'); return o && getComputedStyle(o).unicodeBidi; })()`)).toBe("plaintext");
   page.close();
 }, 30_000);
+
+test.skipIf(!has)("every timed line shows its time, with a day line where the day changes, and Load earlier doesn't repeat it", async () => {
+  const { job, file, ch } = await doneJob();
+  // Local times, so midnight is the browser's midnight.
+  const at = (day: number, h: number, m: number) => new Date(2026, 2, day, h, m).toISOString();
+  const line = (s: string, timestamp?: string) => JSON.stringify({ type: "assistant", timestamp, message: { role: "assistant", content: [{ type: "text", text: s }] } }) + "\n";
+  const call = JSON.stringify({ type: "assistant", timestamp: at(2, 23, 59), message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } }) + "\n";
+  writeFileSync(file, line("before", at(2, 23, 58)) + call + line("after", at(3, 0, 1)) + line("untimed"));
+  let page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1200);
+  const shape = () => page.ev(`[...document.querySelectorAll('.tx-items > *')].flatMap((x) => [...(x.querySelector(':scope > .day') ? ['day'] : []), x.querySelector('.tx-time')?.textContent ?? '-'])`);
+  expect(await shape()).toEqual(["day", "23:58", "23:59", "day", "00:01", "-"]);
+  expect(await page.ev(`document.querySelector('.tx-time').title`)).toContain("2026");
+  appendFileSync(file, line("later", at(3, 0, 2)) + line("next day", at(4, 9, 0)));
+  for (let i = 0; i < 40 && (await shape()).length < 9; i++) await sleep(250); // a finished job is polled slowly
+  expect((await shape()).slice(6)).toEqual(["00:02", "day", "09:00"]);
+  page.close();
+  // Five pages of one day: one day line, at the top, however much is loaded above.
+  writeFileSync(file, Array.from({ length: 12_000 }, (_, i) => line(`row ${i} ${"y".repeat(700)}`, at(2, 12, 0))).join(""));
+  page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1500);
+  const lines = () => page.ev(`[document.querySelectorAll('.tx-items .day').length, document.querySelector('.tx-items > *').firstElementChild.className]`);
+  expect(await lines()).toEqual([1, "day"]);
+  await page.ev(`document.querySelector('.tx-list').scrollTop = 0`);
+  await sleep(150);
+  await page.ev(`document.querySelector('.tx-earlier').click()`);
+  await sleep(700);
+  expect(await lines()).toEqual([1, "day"]);
+  page.close();
+}, 60_000);

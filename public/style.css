@@ -859,6 +859,15 @@ a.btn { text-decoration: none; }
 .tx-text { line-height: 1.5; }
 .tx-text .who { font-weight: 600; font-size: 12px; margin-top: 4px; color: color-mix(in oklch, var(--t) var(--tint), var(--foreground)); }
 .tx-text .md { overflow-wrap: anywhere; }
+/* A timed line has a column of its own for it, level with the times in the tool rows. */
+.tx-text:has(> .tx-time) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding-inline-end: 9px; }
+.tx-text > * { grid-column: 1; min-width: 0; }
+.tx-text > .tx-time { grid-column: 2; grid-row: 1; align-self: start; line-height: 20px; }
+.tx-day { display: contents; }
+.tx-text > .who ~ .tx-time { margin-top: 3px; } /* level with the name */
+.tx-time { flex: none; color: var(--muted-foreground); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tx-view summary > .tx-time { margin-inline-start: auto; }
+.tx-view summary > .pending + .tx-time { margin-inline-start: 0; }
 .tx-tool, .tx-prompt { border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--card); }
 .tx-tool > summary, .tx-prompt > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 5px 8px; min-width: 0; }
 .tx-tool > summary::-webkit-details-marker, .tx-prompt > summary::-webkit-details-marker { display: none; }

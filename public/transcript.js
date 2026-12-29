@@ -10,6 +10,24 @@
   };
   const dir = (s) => (/[֐-ࣿיִ-﷿ﹰ-﻿]/.test(s) ? "rtl" : "auto");
   const md = (text) => `<div class="md text" dir="${dir(text)}">${window.renderMarkdown(text, { people: {} })}</div>`;
+  // Times read as in the chat (fmtTime, fmtDay and msgInfo in app.js, which this page's own window doesn't load). The
+  // formatters are made once: a page draws up to MAX_NODES times.
+  const HOUR = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const DATE = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
+  const DAY = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long" });
+  /** When the session's record says an entry happened, or nothing: a time is never made up. */
+  const when = (e) => {
+    const d = new Date(e.ts || NaN);
+    return isNaN(d) ? undefined : d;
+  };
+  const timeTag = (d) => (d ? `<time class="tx-time" datetime="${d.toISOString()}" title="${DATE.format(d)} ${HOUR.format(d)}">${HOUR.format(d)}</time>` : "");
+  const dayName = (d) => {
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    if (d.toDateString() === new Date().toDateString()) return "Today";
+    return d.toDateString() === y.toDateString() ? "Yesterday" : DAY.format(d);
+  };
+  const dayNode = (d) => el(`<div class="day"><span>${dayName(d)}</span></div>`);
   const STATUS = { running: ["Running", "run"], done: ["Done", "ok"], failed: ["Failed", "bad"], stopped: ["Stopped", "off"], blocked: ["Needs permission", "warn"], gone: ["Not kept", "off"] };
 
   const POLL_MS = 1500;
@@ -75,7 +93,7 @@
     }
 
     function toolNode(e, chunk) {
-      const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">${esc(e.name)}</span><span class="sum">${esc(e.summary)}</span><span class="pending" title="No result yet">⋯</span></summary></details>`);
+      const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">${esc(e.name)}</span><span class="sum">${esc(e.summary)}</span><span class="pending" title="No result yet">⋯</span>${timeTag(when(e))}</summary></details>`);
       if (e.input && e.input !== "{}") box.append(el(`<pre class="tx-in">${esc(e.input)}</pre>`));
       const mate = orphans.get(e.id);
       const pend = box.querySelector(".pending");
@@ -92,12 +110,12 @@
     function node(e, chunk) {
       if (e.k === "text") {
         const who = lastKind !== "text" && agent ? `<div class="who">${esc(agent.name)}</div>` : "";
-        return el(`<div class="tx-text" style="--t:${esc(agent ? agent.color : "var(--muted-foreground)")}">${who}${md(e.text)}</div>`);
+        return el(`<div class="tx-text" style="--t:${esc(agent ? agent.color : "var(--muted-foreground)")}">${who}${md(e.text)}${timeTag(when(e))}</div>`);
       }
       if (e.k === "prompt") {
         const first = chunk.from === 0 && chunk.prompts++ === 0; // the first prompt of the file is the brief
         const one = e.text.replace(/\s+/g, " ").slice(0, 110);
-        const box = el(`<details class="tx-prompt"><summary>${ic("right", "sm chev")}<span class="badge">${first ? "Brief" : "Prompt"}</span><span class="sum">${esc(one)}</span></summary></details>`);
+        const box = el(`<details class="tx-prompt"><summary>${ic("right", "sm chev")}<span class="badge">${first ? "Brief" : "Prompt"}</span><span class="sum">${esc(one)}</span>${timeTag(when(e))}</summary></details>`);
         box.append(el(md(e.text)));
         return box;
       }
@@ -112,12 +130,12 @@
           if (n) n.finish();
           return null;
         }
-        const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">Result</span><span class="sum">${esc(e.text.replace(/\s+/g, " ").slice(0, 110))}</span></summary></details>`);
+        const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">Result</span><span class="sum">${esc(e.text.replace(/\s+/g, " ").slice(0, 110))}</span>${timeTag(when(e))}</summary></details>`);
         result(box, e);
         orphans.set(e.id, { node: box, entry: e });
         return box;
       }
-      if (e.k === "compact") return el(`<div class="tx-divider">Conversation compacted</div>`);
+      if (e.k === "compact") return el(`<div class="tx-divider">Conversation compacted${timeTag(when(e))}</div>`);
       return el(`<div class="tx-divider">${esc(e.text)}</div>`);
     }
 
@@ -155,14 +173,32 @@
     function add(entries, from, front) {
       const kind = lastKind;
       const made = pieces(entries, from).map((p) => {
-        const chunk = { from: p.from, nodes: [], ids: [], tools: [], prompts: 0 };
+        // first, last: the days of its first and last timed lines. head: the day line above the first, when it needs one.
+        const chunk = { from: p.from, nodes: [], ids: [], tools: [], prompts: 0, first: undefined, last: undefined, head: undefined, at: undefined };
         const frag = document.createDocumentFragment();
         for (const e of p.entries) {
           const n = node(e, chunk);
           if (!n) continue;
           if (e.k === "tool") chunk.tools.push({ id: e.id, box: n });
-          chunk.nodes.push(n);
-          frag.append(n);
+          // A day line goes in a wrapper with the entry it stands above, so the page's entries stay one child each.
+          const d = when(e);
+          let row = n;
+          if (d) {
+            const day = d.toDateString();
+            if (day !== chunk.last) {
+              row = el(`<div class="tx-day"></div>`);
+              row.append(n);
+              if (chunk.first) row.prepend(dayNode(d));
+              else {
+                chunk.first = day;
+                chunk.at = row;
+                chunk.head = dayNode(d);
+              }
+              chunk.last = day;
+            }
+          }
+          chunk.nodes.push(row);
+          frag.append(row);
           lastKind = e.k;
         }
         return { chunk, frag };
@@ -176,6 +212,19 @@
       } else {
         items.append(...made.map((m) => m.frag));
         chunks.push(...made.map((m) => m.chunk));
+      }
+      days();
+    }
+
+    // Whether a chunk opens a new day depends on the one above it, which comes and goes (Load earlier, the cap). A
+    // subagent's steps sit under their call's time, so they only get a line where they cross midnight.
+    function days() {
+      let day = o.nested ? chunks.find((c) => c.first)?.first : undefined;
+      for (const c of chunks) {
+        if (!c.first) continue;
+        if (c.first === day) c.head.remove();
+        else if (!c.head.isConnected) c.at.prepend(c.head);
+        day = c.last;
       }
     }
 
@@ -199,6 +248,7 @@
         n -= c.nodes.length;
         drop(c);
       }
+      days(); // the new top line gets its day back
     }
     function trimEnd() {
       let n = count();
