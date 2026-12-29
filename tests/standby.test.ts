@@ -49,14 +49,16 @@ afterAll(() => {
 });
 
 async function open(url: string) {
-  const t: any = await (await fetch(`http://127.0.0.1:${debug}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
+  const t: any = await (await fetch(`http://127.0.0.1:${debug}/json/new?about:blank`, { method: "PUT" })).json();
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   await new Promise((r) => (ws.onopen = r as any));
   let id = 0;
   const pend = new Map<number, (v: any) => void>();
+  const on = new Map<string, (params: any) => void>();
   ws.onmessage = (m) => {
     const d = JSON.parse(String(m.data));
     pend.get(d.id)?.(d);
+    on.get(d.method)?.(d.params);
   };
   const send = (method: string, params: any) => new Promise<any>((res) => { const n = ++id; pend.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
   const ev = async (expression: string) => {
@@ -65,7 +67,8 @@ async function open(url: string) {
     return r.result?.result?.value;
   };
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  return { ev, send, close: () => ws.close() };
+  await send("Page.navigate", { url }); // only now: the page looks at its width once, as it starts
+  return { ev, send, on, close: () => ws.close() };
 }
 
 const post = (ch: string, text: string) => fetch(`${base}/api/channels/${ch}/messages`, { method: "POST", headers: headers(), body: JSON.stringify({ text }) });
@@ -175,3 +178,73 @@ test.skipIf(!has)("the Heading out bar shows on every page while it's on, and th
   expect(await page.ev(fromEnd)).toBeLessThan(2);
   page.close();
 }, 90_000);
+
+/** The page with heading-out.js held back: `held` decides what becomes of the request for it. */
+async function openHolding(held: (page: Awaited<ReturnType<typeof open>>, requestId: string) => void) {
+  const page = await open("about:blank");
+  page.on.set("Fetch.requestPaused", (e) => held(page, e.requestId));
+  await page.send("Fetch.enable", { patterns: [{ urlPattern: "*/heading-out.js*" }] });
+  await page.send("Page.navigate", { url: `${base}/` });
+  const until = async (expression: string) => {
+    for (let i = 0; i < 60 && !(await page.ev(expression)); i++) await sleep(250);
+    expect(await page.ev(expression), expression).toBeTruthy();
+  };
+  /** The chat is open, and a message sent from elsewhere shows up in it by itself. */
+  const live = async (text: string) => {
+    await until(`window.TeamApp?.S.current`);
+    const ch = (await page.ev(`TeamApp.S.current`)) as string;
+    for (let i = 0, ok = 0; i < 60 && ok < 8; i++) {
+      if ((await page.ev(`TeamApp.S.view`)) === "channel") ok++;
+      else (ok = 0, await page.ev(`TeamApp.openChannel(${JSON.stringify(ch)})`));
+      await sleep(250);
+    }
+    await post(ch, text);
+    await until(`document.getElementById('messages').textContent.includes(${JSON.stringify(text)})`);
+  };
+  return { page, until, live };
+}
+const headingOut = (path: string) => fetch(`${base}/api/heading-out${path}`, { method: "POST", headers: headers(), body: "{}" });
+const barShown = `document.getElementById('out-bar')?.getClientRects().length > 0`; // there is no page yet at first
+
+test.skipIf(!has)("the page starts and stays live when heading-out.js comes late, and the bar still shows", async () => {
+  await headingOut("");
+  const { page, until, live } = await openHolding((p, requestId) => void setTimeout(() => p.send("Fetch.continueRequest", { requestId }), 1500));
+  await until(barShown);
+  expect(await page.ev(`document.getElementById('input').placeholder`)).toContain("Heading out");
+  await live("Elliot, a late start");
+  await headingOut("/resume");
+  await until(`!(${barShown})`);
+  page.close();
+}, 60_000);
+
+test.skipIf(!has)("the page starts and stays live when heading-out.js never comes", async () => {
+  const failed = await openHolding((p, requestId) => void p.send("Fetch.failRequest", { requestId, errorReason: "Failed" }));
+  await failed.live("Elliot, without the file");
+  failed.page.close();
+  const waiting = await openHolding(() => {}); // no answer at all: the browser goes on waiting for it
+  await waiting.live("Elliot, still without it");
+  waiting.page.close();
+}, 90_000);
+
+test.skipIf(!has)("in a narrow window the chat list that opens on standby leaves the Heading out bar readable", async () => {
+  await headingOut("");
+  const page = await open(`${base}/`);
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: false });
+  for (let i = 0; i < 60 && !(await page.ev(`!!window.TeamApp?.S.current && ${barShown}`)); i++) await sleep(250);
+  await page.ev(`(document.activeElement.blur(), document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))`);
+  // The setup page may be over the chat (no Claude login here): Esc works from the chat.
+  for (let i = 0; i < 20 && (await page.ev(`TeamApp.S.view`)) !== "standby"; i++) {
+    await page.ev(`TeamApp.openChannel(TeamApp.S.current)`);
+    await page.ev(`(document.activeElement.blur(), document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))`);
+    await sleep(100);
+  }
+  expect(await page.ev(`TeamApp.S.view`)).toBe("standby");
+  await sleep(400); // the list slides in
+  expect(await page.ev(`document.getElementById('app').classList.contains('nav-open')`)).toBe(true);
+  // What lies on top at both ends of the bar's words, and the list still fits in the window.
+  const top = `(() => { const r = document.getElementById('out-text').getBoundingClientRect(); return [r.left + 2, r.right - 2].every((x) => document.elementFromPoint(x, r.top + r.height / 2)?.closest('#out-bar')); })()`;
+  expect(await page.ev(top)).toBe(true);
+  expect(await page.ev(`document.querySelector('.sidebar').getBoundingClientRect().bottom`)).toBe(800);
+  await headingOut("/resume");
+  page.close();
+}, 60_000);

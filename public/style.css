@@ -888,8 +888,9 @@ a.btn { text-decoration: none; }
   .panel.transcript { width: min(480px, 96vw); }
 }
 @media (max-width: 760px) {
-  .app { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: fixed; inset: 0 auto 0 0; width: 88vw; max-width: 320px; z-index: 10; transform: translateX(-100%); transition: transform .2s ease; }
+  .app { position: relative; grid-template-columns: minmax(0, 1fr); }
+  /* Over the page but under the Heading out bar: the list opens by itself on standby, and the bar must stay readable. */
+  .sidebar { position: absolute; grid-area: 2 / 1; inset: 0 auto 0 0; width: 88vw; max-width: 320px; z-index: 10; transform: translateX(-100%); transition: transform .2s ease; }
   .app.nav-open .sidebar { transform: none; box-shadow: var(--shadow-md); }
   .menu-btn { display: inline-flex !important; }
   .usage-mini { display: flex; flex-direction: column; gap: 0; font-size: 11px; line-height: 1.3; }

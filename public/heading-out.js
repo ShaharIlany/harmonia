@@ -165,4 +165,5 @@
   );
 
   window.HeadingOut = { render, placeholder };
+  if (S.headingOut) render(); // the page may have started before this file came
 })();

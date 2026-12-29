@@ -302,10 +302,13 @@
   <script src="/notifications.js"></script>
   <script src="/picture-viewer.js"></script>
   <script src="/feedback.js"></script>
-  <script src="/heading-out.js"></script>
   <script src="/agent-page.js"></script>
   <script src="/slack-page.js"></script>
   <script src="/usage-page.js"></script>
   <script src="/setup-page.js"></script>
+  <!-- Here and not in app.js: starting up uses the files above, and the server can answer before they have run. -->
+  <script>TeamApp.start()</script>
+  <!-- After the start, so the chat doesn't wait for it. -->
+  <script src="/heading-out.js"></script>
 </body>
 </html>

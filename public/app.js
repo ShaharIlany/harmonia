@@ -2296,9 +2296,11 @@
   }
 
   // Shared with agent-page.js.
-  window.TeamApp = { onLeave, askUnsaved, S, $, api, esc, byId, ago, toast, openChannel, openDm, chLabel, seen, openMenu, openAgentSession, currentChannel, kTok, STATUS, setSlack, renderSlackStatus, store, muted, fileUrl, INLINE_IMAGE, fileAction, quoteHtml, replyTextOf, chLabel };
+  window.TeamApp = { start: () => boot().then(connect), onLeave, askUnsaved, S, $, api, esc, byId, ago, toast, openChannel, openDm, chLabel, seen, openMenu, openAgentSession, currentChannel, kTok, STATUS, setSlack, renderSlackStatus, store, muted, fileUrl, INLINE_IMAGE, fileAction, quoteHtml, replyTextOf, chLabel };
 
-  boot().then(connect);
+  // heading-out.js puts the real one here. Without that file the chat still has to open and connect.
+  window.HeadingOut = { render() {}, placeholder: (c) => `Message ${chLabel(c)}` };
+
   window.addEventListener("resize", autosize);
   setInterval(() => (S.view === "channel" && renderSessions(), window.PlanUsage.render()), 60_000); // keep "x min ago" and the pace marker fresh
   setInterval(() => !document.hidden && window.PlanUsage.refresh(), 5 * 60_000); // your other Claude use moves it too
