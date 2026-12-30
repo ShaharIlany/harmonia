@@ -205,6 +205,9 @@ out.opened = { loaded: S.msgs[CH].length, drawn: drawn(), last: ids().at(-1), at
 // Stopping a little above the end stays there when the older messages go again.
 {
   const many = drawn() >= 150;
+  // A running job's card, drawn again every 5 seconds, would take you to the end from here.
+  for (const j of S.channels.find((c) => c.id === CH).jobs.filter((j) => j.status === "running")) fire({ type: "job", job: { ...j, status: "done", endedAt: Date.now() } });
+  await frame();
   box.scrollTop = box.scrollHeight - box.clientHeight - 60;
   await sleep(900);
   box.querySelector("img").dispatchEvent(new Event("load"));
@@ -240,6 +243,73 @@ out.opened = { loaded: S.msgs[CH].length, drawn: drawn(), last: ids().at(-1), at
   const input = document.getElementById("input"), e = new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
   input.dispatchEvent(e);
   out.homeEnd = { home, end, trimmed: drawn() < 150, typing: drawn() < 150 && atEnd() };
+}
+
+// Something changes size above what you're reading, inside the message the top edge of the view cuts through: what you read
+// stays. Each shape says where the edge is, what it watches and what changes; `out.inside` has how far the watched thing moved.
+{
+  await T.openChannel(CH);
+  const file = S.msgs[CH].find((m) => m.id === "m1880").meta.files[0], pics = (k) => Array.from({ length: k }, () => file);
+  const lines = (k) => Array.from({ length: k }, (_, i) => `line ${i}`).join("\n");
+  const withPic = (text, k = 1) => message({ text, meta: { files: pics(k) } });
+  const plain = withPic("Under the picture."), grid = withPic("Under four pictures.", 4), only = withPic("", 1), next = message();
+  const long = withPic("Many words here. ".repeat(900)), code = withPic("```\n" + lines(60) + "\n```"), table = withPic("| a | b |\n|---|---|\n" + "| 1 | 2 |\n".repeat(40));
+  const base = S.channels.find((c) => c.id === CH).jobs.at(-1);
+  const job = (o) => fire({ type: "job", job: { ...base, id: "shape", status: "done", report: "A report line.\n\n".repeat(80), messages: [], ...o } });
+  const mail = (k) => Array.from({ length: k }, (_, i) => ({ id: `mail${i}`, at: Date.now(), read: true, text: "Look at this." }));
+  job({});
+  const card = message({ kind: "job", text: "", meta: { jobId: "shape" } });
+  const before = withPic("The last one of its day."), dayAfter = message({ ts: Date.now() + 864e5 });
+  for (let i = 0; i < 12; i++) message({ ts: Date.now() + 864e5, text: "Some words to read. ".repeat(40) });
+  await until(() => [...el(plain).querySelectorAll("img")].every((i) => i.naturalHeight));
+  for (const m of [long, code, table]) el(m).querySelector(".more")?.click();
+  const text = (m) => el(m).querySelector(".text"), img = (m, i = 0) => el(m).querySelectorAll("img")[i];
+  const small = (m, px = 60) => el(m).querySelectorAll("img").forEach((i) => (i.style.height = `${px}px`));
+  const big = (m) => small(m, 260);
+  const viewTop = box.getBoundingClientRect().top, at = (x) => x.getBoundingClientRect().top - viewTop;
+  /** The view's edge goes `px` below the top of `edge()`; then `change` happens. */
+  const shape = async (edge, px, watch, change) => {
+    box.scrollTop += at(edge()) + px;
+    await frame();
+    const was = at(watch());
+    await change();
+    await frame();
+    await sleep(60);
+    return Math.round(Math.abs(at(watch()) - was));
+  };
+  const picture = async (m, edge, px, watch = edge) => {
+    small(m);
+    await frame();
+    return shape(edge, px, watch, () => big(m));
+  };
+  const under = (m) => () => text(m), nextOne = () => el(next);
+  out.inside = {
+    justAbove: await picture(plain, under(plain), -1),
+    partlyInView: await picture(plain, () => img(plain), 30, under(plain)),
+    several: await picture(grid, () => img(grid, 2), 30, under(grid)),
+    onlyPicture: await picture(only, nextOne, -1),
+    longText: await picture(long, under(long), 1500),
+    code: await picture(code, under(code), 500),
+    table: await picture(table, under(table), 500),
+    dayLine: await picture(before, () => el(dayAfter).previousElementSibling, -1),
+    shrinks: (big(plain), await frame(), await shape(under(plain), -1, under(plain), () => small(plain))),
+    redrawn: (small(plain), await frame(), await shape(under(plain), 5, under(plain), () => (fire({ type: "update", message: { ...S.msgs[CH].find((m) => m.id === plain), meta: { files: pics(1), reactions: [{ by: "leo", emoji: "🎉" }] } } }), big(plain)))),
+  };
+  const closed = () => el(card).querySelector(".job-f"), report = () => [...el(card).querySelectorAll("details")].at(-1);
+  out.inside.closedReport = await shape(closed, -1, closed, () => job({ messages: mail(3) }));
+  job({});
+  report().open = true;
+  await frame();
+  const md = () => report().querySelector(".md");
+  out.inside.openReport = await shape(md, 150, md, () => job({ messages: mail(3) }));
+  // Scrolling the report itself isn't something above that moved.
+  out.inside.reportScrolled = await shape(md, 150, md, async () => { md().scrollTop = 200; await frame(); big(only); });
+  // Closing the report you're in, and "Show more" with only the button left in the view: neither throws you elsewhere.
+  const top = () => el(card);
+  out.inside.reportClosed = await shape(() => report().querySelector("summary"), 10, top, () => (report().open = false));
+  const more = () => el(long).querySelector(".more");
+  if (!el(long).querySelector(".clamped")) more().click();
+  out.inside.showMore = await shape(more, 2, under(long), () => more().click());
 }
 
 // A picture that loads after the chat is drawn: the end stays the end.

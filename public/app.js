@@ -673,6 +673,7 @@
       b.onclick = () => {
         const open = el.classList.toggle("clamped");
         b.textContent = open ? "Show more" : "Show less";
+        markPlace(); // the rest of the text opens under what you see, also with only the button left in the view
       };
       el.after(b);
     });
@@ -710,8 +711,20 @@
 
   // What you're reading stays where it is when something above it changes size: a picture that loads late, a job card, older
   // messages coming or going. WebKit doesn't do that by itself, so it's done here for every browser (overflow-anchor is off).
-  let place = null; // the message at the top of the view, how far down the thread it is, and the scroll position
-  const depth = (m) => m.getBoundingClientRect().top - $("messages").getBoundingClientRect().top + $("messages").scrollTop;
+  let place = null; // what's at the top of the view, how far down the thread it and its message are, and the scroll position
+  const depth = (x) => x.getBoundingClientRect().top - $("messages").getBoundingClientRect().top + $("messages").scrollTop;
+  /** The first thing inside `el` that starts in the view, or a text that began above it. A picture cut by the edge isn't it:
+      when it loads, what's under it has to stay. */
+  function firstInView(el, top) {
+    for (const x of el.children) {
+      if (x.matches(".m-av, .hover-actions, svg")) continue; // beside the text, not above it (and a spinner's box turns)
+      const r = x.getBoundingClientRect();
+      if (!r.height || r.bottom <= top) continue;
+      if (r.top >= top || x.matches(".text, summary")) return x;
+      const inner = firstInView(x, top);
+      if (inner) return inner;
+    }
+  }
   function markPlace() {
     const el = $("messages"), all = el.children;
     if (!el.clientHeight) return;
@@ -722,14 +735,30 @@
       if (all[mid].getBoundingClientRect().bottom > top) b = mid;
       else a = mid + 1;
     }
-    place = all[a] ? { m: all[a], id: all[a].dataset.id, depth: depth(all[a]), top: el.scrollTop } : null;
+    const cut = all[a];
+    if (!cut) return void (place = null);
+    const at = cut.getBoundingClientRect().top >= top ? cut : firstInView(cut, top) || all[a + 1] || cut;
+    const m = at.closest(".msg") || at;
+    place = { at, depth: depth(at), id: m.dataset.id, from: depth(m), top: el.scrollTop };
+  }
+  /** How far what's at the top of the view has moved. A message or card that changed was drawn again: the same part of it counts. */
+  function movedBy() {
+    const { at, id } = place;
+    if (at.isConnected && !at.closest("details:not([open]) > :not(summary)")) return depth(at) - place.depth;
+    const m = id && $("messages").querySelector(`.msg[data-id="${CSS.escape(id)}"]`);
+    if (!m) return 0;
+    let old = at;
+    while (old.parentElement && old !== m) old = old.parentElement;
+    // In a job card the messages sent to the job come before its report, and there can be more of them now.
+    const kind = (x) => `${x.tagName} ${x.classList[0]} ${x.closest("[data-msg]")?.dataset.msg}`;
+    const alike = (root) => [root, ...root.querySelectorAll(at.tagName)].filter((x) => kind(x) === kind(at));
+    const now = old !== m && alike(m)[alike(old).indexOf(at)];
+    return now ? depth(now) - place.depth : depth(m) - place.from;
   }
   function keepPlace() {
     const el = $("messages");
     if (!el.clientHeight) return;
-    // A message that changed was drawn again: it's found by its id.
-    const m = place && (place.m.isConnected ? place.m : place.id && el.querySelector(`.msg[data-id="${CSS.escape(place.id)}"]`));
-    const moved = m ? depth(m) - place.depth : 0;
+    const moved = place ? movedBy() : 0;
     // A thread that got shorter may have pulled the view up already: then it counts from where the view was.
     if (moved) el.scrollTop = Math.round(moved + (place.top > el.scrollHeight - el.clientHeight ? place.top : el.scrollTop));
     markPlace();

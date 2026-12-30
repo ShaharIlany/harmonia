@@ -120,5 +120,7 @@ test.skipIf(!has)("a 2,000-message chat draws its end only, and still scrolls, j
   expect(out.aboveEnd).toEqual({ many: true, trimmed: true, fromEnd: 60 });
   expect(out.dayLine).toEqual({ before: true, first: "m1781", after: true });
   expect(out.homeEnd).toEqual({ home: true, end: true, trimmed: true, typing: true });
+  expect(Object.keys(out.inside)).toHaveLength(15);
+  expect(Object.entries(out.inside).filter(([, moved]) => !((moved as number) < 2))).toEqual([]);
   expect(out.picture).toEqual({ loaded: true, atEnd: true });
 }, 90_000);
