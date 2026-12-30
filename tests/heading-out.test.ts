@@ -127,7 +127,7 @@ test("a job that ends by itself while saving isn't run again: its teammate reads
   await until(() => saved(t));
   expect(t.headingOut().items[0].state).toBe("done");
   expect(ch.jobs[0].status).toBe("done");
-  expect(texts(ch.id, "leo")).toHaveLength(1); // the job's card
+  expect(messages.get(ch.id)!.filter((m) => m.author === "leo" && m.kind === "job")).toHaveLength(1); // the job's card
   t.resumeStopped();
   expect(ch.jobs[0].status).toBe("done");
   expect(t.busy.get("leo")?.events.join()).toContain('Your job j1 "Short" finished');
