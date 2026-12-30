@@ -41,6 +41,7 @@ export type Message = {
     routeBy?: "mozart" | "rule"; // who decided routedTo: the channel's Mozart, or a rule when Mozart failed or isn't running
     jobId?: string; // kind "job": the card for that job
     headingOut?: number; // author "system": the list of what stopped for the "Heading out" that began then (Team.sendStopped)
+    outNote?: { since: number; step: "closing" | "closed" | "all" }; // kind "status": what "Heading out" says in the chats (Team.tellClosed), and which one it was
     retried?: boolean; // kind "error": Try again was used
     // author "system": the chat paused after too many handoffs. `agents`: the teammates it held back, which Continue wakes,
     // each with the message it was woken for (its answer goes in that one's Slack thread). "replied": you wrote first.

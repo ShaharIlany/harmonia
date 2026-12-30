@@ -365,7 +365,7 @@ button.avatar { cursor: pointer; }
 .msg.out:has(+ .msg.out.cont) .receipt { display: none; }
 .ticks { display: inline-flex; }
 .ticks.read { color: var(--info); }
-.msg.sys { display: flex; justify-content: center; margin: 12px 0 2px; }
+.msg.sys { display: flex; flex-direction: column; align-items: center; margin: 12px 0 2px; }
 .msg.sys > span { font-size: 12px; color: var(--muted-foreground); text-align: center; max-width: 80%; }
 .msg.sys .md { max-width: 80%; font-size: 13px; color: var(--muted-foreground); } /* several lines: the "Heading out" list */
 /* The message actions sit beside the bubble, on its outer side, level with its first line, so they never cover the
@@ -398,6 +398,7 @@ button.avatar { cursor: pointer; }
 .fb-tag { font-size: 12px; font-weight: 500; opacity: .75; margin-bottom: 4px; display: flex; align-items: center; gap: 5px; }
 .routed { margin: 3px 2px 0; font-size: 12px; color: var(--muted-foreground); cursor: help; }
 .status-update { color: var(--muted-foreground); font-size: 13.5px; }
+[data-by-line] :is(p, li) { unicode-bidi: plaintext; }
 
 /* Markdown */
 .text { overflow-wrap: anywhere; }

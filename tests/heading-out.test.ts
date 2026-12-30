@@ -1028,3 +1028,284 @@ test("two quit signals, or one after an update's restart, list a reply once", as
     clean();
   }
 }, 30_000);
+
+const notes = (id: string) => messages.get(id)!.filter((m) => m.meta?.outNote);
+const FULL = "… The full report is on the job's card.";
+const steps = (id: string) => notes(id).map((m) => `${m.author} ${m.meta!.outNote!.step}`);
+const fakeRun = (t: any, ch: any, agentId: string, title: string) => {
+  const job = { id: `j${ch.nextJob++}`, kind: "job", agentId, sessionId: crypto.randomUUID(), title, brief: "b", status: "running", startedAt: Date.now(), cost: 0, allowed: [] };
+  ch.jobs.push(job);
+  t.jobRuns.set(`${ch.id}:${job.id}`, { send: () => true, stop() {}, done: Promise.resolve() });
+  return job;
+};
+const ends = (t: any, ch: any, job: any, state: string, where: string) => {
+  t.jobRuns.delete(`${ch.id}:${job.id}`);
+  t.settle(t.out.items.find((i: any) => i.jobId === job.id && i.channelId === ch.id), state, where);
+};
+
+test("each teammate says in the chat that it's closing and when it has closed, and the chat you pressed it in hears when all has", async () => {
+  const t = team();
+  const a = createChannel("out-say-a", tmp);
+  const b = createChannel("out-say-b", tmp);
+  const here = createChannel("out-say-here", tmp);
+  t.turnsLeft.set(a.id, 3);
+  const jobs = [fakeRun(t, a, "murphy", "Run the flows"), fakeRun(t, a, "murphy", "Check the bar"), fakeRun(t, a, "leo", "Plan"), fakeRun(t, b, "murphy", "Other")];
+  t.headOut(here.id);
+  expect(steps(a.id)).toEqual(["murphy closing", "leo closing"]);
+  expect(notes(a.id)[0].text).toBe("Closing 2 jobs, saving where I am:\n- **j1** (Run the flows)\n- **j2** (Check the bar)");
+  expect(notes(b.id)[0].text).toBe("Closing **j1** (Other), saving where I am.");
+  t.headOut(a.id);
+  expect(notes(a.id)).toHaveLength(2);
+
+  ends(t, a, jobs[0], "paused", "Done: two of three, @Alex.\nLeft: @Leo's flow.\n\nThe details, at length.");
+  expect(steps(a.id)).toEqual(["murphy closing", "leo closing"]); // one message for both its jobs
+  ends(t, a, jobs[1], "done", "Done: all of it.");
+  expect(notes(a.id).at(-1)!.text).toBe("**j1** (Run the flows) is closed.\nDone: two of three, @Alex.\nLeft: @Leo's flow.\n… The full report is on the job's card.\n\n**j2** (Check the bar) is closed, and had ended by itself.\nDone: all of it.");
+  ends(t, a, jobs[2], "failed", "no network");
+  expect(notes(a.id).at(-1)).toMatchObject({ author: "leo", text: "**j3** (Plan) failed before it could stop: no network" });
+  expect(steps(here.id)).toEqual([]);
+  ends(t, b, jobs[3], "paused", "I was halfway.");
+  expect(notes(b.id).at(-1)!.text).toBe("**j1** (Other) is closed.\nI was halfway.");
+  expect(notes(here.id).map((m) => m.text)).toEqual([
+    "Everything is closed, but 1 wasn't saved. It's safe to close Harmonia.\n\nWhat's left:\n" +
+      "- Leo in #out-say-a: **j3** (Plan) failed before it could stop: no network\n" +
+      "- Murphy in #out-say-a: **j1** (Run the flows). Left: @Leo's flow. Read the full report on its card.\n" +
+      "- Murphy in #out-say-b: **j1** (Other). Its report: I was halfway. Read the full report on its card.\n" +
+      "\n1 job had finished.",
+  ]);
+  expect(t.headingOut().items.filter((i: any) => i.lost)).toHaveLength(1); // the bar counts the same ones
+
+  // Nobody was woken, none of it counts as a turn, waits on you or is read by a teammate.
+  expect(idle(t)).toBe(true);
+  expect(t.turnsLeft.get(a.id)).toBe(3);
+  expect(notes(a.id).some((m) => m.meta!.ask)).toBe(false);
+  t.wake(a, "sherlock");
+  expect(t.busy.has("sherlock")).toBe(false);
+  t.saveOut();
+  expect([notes(a.id), notes(b.id), notes(here.id)].map((n) => n.length)).toEqual([4, 2, 1]);
+});
+
+test("a job that didn't stop in time, or said nothing, is told as it is, once its run is gone", async () => {
+  const t = team();
+  t.saveWithin = 900;
+  const ch = createChannel("out-say-cut", tmp);
+  t.startJob(ch, "murphy", { title: "Deaf", brief: "stub-slow stub-deaf" });
+  await until(() => working(ch));
+  t.headOut();
+  await until(() => saved(t));
+  if (t.jobRuns.size) expect(steps(ch.id)).toEqual(["murphy closing"]);
+  await until(() => notes(ch.id).length === 3);
+  expect(notes(ch.id)[1].text).toMatch(/^\*\*j1\*\* \(Deaf\) didn't stop in time, so it was closed where it was, without a report\. The last step I know of: (Read|Bash): \S/);
+  expect(steps(ch.id)[2]).toBe("system all"); // no chat was open
+  const { closedText } = await import("../heading-out");
+  expect(closedText([{ ...file().items[0], state: "paused", silent: true, where: "ran ls" }])).toBe("**j1** (Deaf) is closed, but it left no report. The last step I know of: ran ls");
+}, 20_000);
+
+test("the closed message is built from the report the job saved, and comes for one stopped when the time ran out, too", async () => {
+  const t = team();
+  t.saveWithin = 3000;
+  const ch = createChannel("out-say-both", tmp);
+  t.startJob(ch, "murphy", { title: "Saves", brief: "stub-slow" });
+  t.startJob(ch, "murphy", { title: "Deaf", brief: "stub-slow stub-deaf" });
+  await until(() => working(ch));
+  t.headOut(ch.id);
+  await until(() => ch.jobs[0].status === "stopped");
+  expect(steps(ch.id)).toEqual(["murphy closing"]); // the other one hasn't stopped
+  await until(() => steps(ch.id).length === 3);
+  expect(steps(ch.id)).toEqual(["murphy closing", "murphy closed", "system all"]);
+  const { shortReport } = await import("../heading-out");
+  const [first, second] = notes(ch.id)[1].text.split("\n\n");
+  expect(ch.jobs[0].report).toContain("(stub)");
+  expect(first).toBe(`**j1** (Saves) is closed.\n${shortReport(ch.jobs[0].report!)}`);
+  expect(second).toStartWith("**j2** (Deaf) didn't stop in time, so it was closed where it was, without a report. The last step I know of: ");
+}, 20_000);
+
+test("killed or restarted halfway: each message comes once, the missing ones at the next start", async () => {
+  const t = team();
+  const ch = createChannel("out-say-again", tmp);
+  const first = fakeRun(t, ch, "leo", "One");
+  fakeRun(t, ch, "murphy", "Two");
+  t.headOut(ch.id);
+  ends(t, ch, first, "paused", "Left: half.");
+  const before = file();
+  delete before.items[0].state; // the list as it was before Leo's job had stopped
+  before.items[0].state = "saving";
+  t.closeForRestart();
+  expect(steps(ch.id)).toEqual(["leo closing", "murphy closing", "leo closed"]); // Slack wouldn't get any more now
+  writeFileSync(HEADING_OUT_FILE, JSON.stringify(before));
+  for (let i = 0; i < 2; i++) {
+    const next = team();
+    next.resumeAfterRestart();
+    expect(steps(ch.id)).toEqual(["leo closing", "murphy closing", "leo closed", "murphy closed", "system all"]);
+  }
+});
+
+test("nothing says it's all closed when nothing was going, when the list isn't on disk, or when you're back first", async () => {
+  const t = team();
+  const ch = createChannel("out-say-not", tmp);
+  t.headOut(ch.id);
+  expect(notes(ch.id)).toEqual([]);
+  t.resumeStopped();
+
+  const job = fakeRun(t, ch, "leo", "One");
+  t.retryWrite = 60_000;
+  t.headOut(ch.id);
+  mkdirSync(`${HEADING_OUT_FILE}.tmp`); // the list can't be written
+  ends(t, ch, job, "paused", "Left: half.");
+  expect(steps(ch.id)).toEqual(["leo closing", "leo closed"]);
+  rmSync(`${HEADING_OUT_FILE}.tmp`, { recursive: true });
+  t.saveOut();
+  expect(steps(ch.id)).toEqual(["leo closing", "leo closed", "system all"]);
+  t.out = { on: false, items: [] };
+
+  const back = createChannel("out-say-back", tmp);
+  fakeRun(t, back, "leo", "Two");
+  t.headOut(back.id);
+  expect(t.sendStopped(dmOf("emily") ?? createChannel("dm emily", tmp, "emily"))).toBeUndefined();
+  expect(steps(back.id)).toEqual(["leo closing", "leo closed"]);
+  await until(() => idle(t) || t.jobRuns.size);
+  t.jobRuns.clear();
+  await until(() => idle(t));
+}, 20_000);
+
+test("a job that's closing posts no progress update", async () => {
+  const t = team();
+  const ch = createChannel("out-say-status", tmp);
+  t.startJob(ch, "murphy", { title: "Slow", brief: "stub-slow stub-deaf" });
+  await until(() => working(ch));
+  const status = () => messages.get(ch.id)!.filter((m) => m.kind === "status" && m.meta?.jobId).length;
+  await t.postJobStatus(ch, ch.jobs[0]);
+  expect(status()).toBe(1);
+  const late = t.postJobStatus(ch, ch.jobs[0]); // being written when you press it
+  t.headOut();
+  await late;
+  await t.postJobStatus(ch, ch.jobs[0]);
+  expect(status()).toBe(1);
+  t.cutSaving();
+  await until(() => idle(t));
+}, 20_000);
+
+test("the short version of a report: its Done and Left, or its start", async () => {
+  const { shortReport } = await import("../heading-out");
+  expect(shortReport("**Done:**\n- a one\n- b two\n\n**Left:** the tests\n\nMore")).toBe("Done: a one; b two\nLeft: the tests\n… The full report is on the job's card.");
+  expect(shortReport("I was halfway.\n\n- x")).toBe("I was halfway.; x");
+  const cut = shortReport("a ".repeat(900)).split("\n");
+  expect(cut[0].length).toBeLessThanOrEqual(500);
+  expect(cut[0]).toEndWith("…");
+  expect(cut[1]).toBe(FULL);
+  // Empty lines between the items don't end a part.
+  expect(shortReport("Done:\n- a\n\n- b\n\nLeft:\n- commit nothing\n\n- DO NOT push: migration half applied")).toBe("Done: a; b\nLeft: commit nothing; DO NOT push: migration half applied");
+  // What isn't in the two parts is never left out without a word.
+  expect(shortReport("Left:\n- a\n\nDO NOT push")).toBe(`Left: a\n${FULL}`);
+  expect(shortReport(`Left: ${"x ".repeat(400)}`)).toMatch(/…\n… The full report/);
+  for (const h of ["## Done\nparser\n\n## Left\n\ntests", "## Done:\n- parser\n## Left:\n- tests", "**Done**\n- parser\n\n**Left**\n- tests", "Done: parser. Left: tests"]) expect(shortReport(h).replace(".", "")).toBe("Done: parser\nLeft: tests");
+  expect(shortReport("Left: לבדוק build v2 ואז לעדכן")).toBe("Left: \u2068לבדוק build v2 ואז לעדכן\u2069"); // in its own direction
+  expect(shortReport("## Summary\nAll fine")).toBe("Summary All fine");
+});
+
+test("the last message names each job with something left, and says how many more there are", async () => {
+  const { allClosedText } = await import("../heading-out");
+  const item = (n: number, o: object): any => ({ id: `${n}`, channelId: "c", chat: "#shop", agentId: "leo", kind: "job", jobId: `j${n}`, what: `Job j${n}: Task ${n}`, where: "Left: more.", state: "paused", ...o });
+  const many = allClosedText([...Array.from({ length: 13 }, (_, n) => item(n, {})), item(13, { state: "failed", where: "no network" })]);
+  expect(many.match(/^- /gm)).toHaveLength(10);
+  expect(many.split("\n")[3]).toBe("- Leo in #shop: **j13** (Task 13) failed before it could stop: no network"); // never among the ones not named
+  expect(many).toContain("And 4 more: the Heading out list in Harmonia has them all.");
+  expect(allClosedText([item(1, { state: "done", where: "Done: it.\nLeft: nothing." })])).toBe("Everything is closed and saved. It's safe to close Harmonia.\n\n1 job had finished.");
+  expect(allClosedText([item(1, { state: "done", where: "Left: nothing is pushed." })])).toContain("Left: nothing is pushed.");
+  expect(allClosedText([item(1, { needs: ["Bash(git push)"] })])).toContain("**j1** (Task 1). It needs your OK for Bash(git push): the card is in that chat. Left: more.");
+  expect(allClosedText([{ ...item(1, { state: "cut" }), kind: "reply" }])).toContain("1 wasn't saved. It's safe to close Harmonia.\n\nWhat's left:\n- Leo in #shop: a reply was cut off before the end.");
+});
+
+test("a finished job whose report says anything that isn't clearly done or left is named, with its card to read", async () => {
+  const { allClosedText } = await import("../heading-out");
+  const item = (where: string, n = 1): any => ({ id: `${n}`, channelId: "c", chat: "#shop", agentId: "leo", kind: "job", jobId: `j${n}`, what: `Job j${n}: Task`, where, state: "done" });
+  const says = (where: string) => allClosedText([item(where)]);
+  for (const where of [
+    "Done: the script.\nLeft: nothing.\n\nWARNING: DO NOT push, it's half applied",
+    "Done: the script.\nWARNING: DO NOT push\nLeft: nothing.",
+    "Done: the script. WARNING: DO NOT push\nLeft: nothing.",
+    "- Done: the script\n- DO NOT push\n- Left: nothing",
+    "Done:\n- the script\n- Still left: DO NOT push",
+    "Done: the parser.\nStill left: deploy. DO NOT push before that.",
+    "Done: the parser.\nLeft - DO NOT push",
+    "Done: the parser.\nLeft (for you): DO NOT push",
+    "## Done\nthe parser\n## Left: Nothing\n## Warning\nDO NOT push",
+    "The parser works. DO NOT push",
+    "בוצע: הפרסר.\nנשאר: DO NOT push! המיגרציה רצה רק חצי.",
+  ]) {
+    const text = says(where);
+    expect(text).toContain("- Leo in #shop: **j1** (Task). ");
+    expect(text).toContain("DO NOT push");
+    expect(text).toEndWith("Read the full report on its card.");
+    expect(text).not.toContain("had finished");
+  }
+  expect(says("Done: the parser.\nStill left: deploy")).toContain("Its report also says: Still left: deploy. Read the full report on its card.");
+  // Left has something, and there's more: both are said.
+  expect(says("Left: tests.\n\nDO NOT push")).toEndWith("Left: tests. Read the full report on its card.");
+  for (const where of ["Done: the parser.\nLeft: nothing.", "Done:\n- the parser\n- its tests\n\nLeft:\n- Nothing", "Done: the parser,\n  and its tests\nLeft: none"]) expect(says(where)).toEndWith("1 job had finished.");
+  // They count in "And N more", not as finished.
+  expect(allClosedText(Array.from({ length: 12 }, (_, n) => item("All good", n)))).toEndWith("And 2 more: the Heading out list in Harmonia has them all.");
+});
+
+test("each item of a list with Hebrew in it keeps its own direction", async () => {
+  const { shortReport } = await import("../heading-out");
+  expect(shortReport("Left:\n- לפתוח PR ל-`main`\n- Merge only after QA (Murphy) says yes.")).toBe("Left: \u2068לפתוח PR ל-`main`\u2069; Merge only after QA (Murphy) says yes.");
+  expect(shortReport("Left:\n1. לפתוח PR\n2. Merge it")).toBe("Left: \u20681. לפתוח PR\u2069; 2. Merge it");
+});
+
+test("a job that was cut off says why: the time ran out, you sent the list, or Harmonia closed", async () => {
+  const cut = async (stop: (t: any) => void) => {
+    clean();
+    const t = team();
+    const ch = createChannel("out-why", tmp);
+    fakeRun(t, ch, "leo", "One");
+    t.headOut(ch.id);
+    stop(t);
+    t.jobRuns.clear();
+    t.saveOut();
+    if (t.closing) team().resumeAfterRestart();
+    return notes(ch.id).find((m) => m.meta!.outNote!.step === "closed")!.text;
+  };
+  expect(await cut((t) => t.cutSaving("time"))).toContain("didn't stop in time");
+  expect(await cut((t) => t.sendStopped(dmOf("emily") ?? createChannel("dm emily", tmp, "emily")))).toContain("was stopped when you sent the list, before it could report. It had only just started.");
+  expect(await cut((t) => t.closeForRestart())).toContain("was stopped because Harmonia closed, before it could report.");
+  expect(await cut((t) => (t.cutSaving("time"), t.closeForRestart()))).toContain("didn't stop in time"); // it had run out before that
+});
+
+test("the last step is the newest one: a tool call after the last words, what was saved before a kill, never an earlier run's", () => {
+  const t = team();
+  const ch = createChannel("out-step", tmp);
+  const job = fakeRun(t, ch, "leo", "One") as any;
+  job.lastText = "From the run before.";
+  expect(t.lastStep(job)).toBe("Had only just started. Before that: From the run before.");
+  t.headOut(ch.id);
+  job.lastText = "I'll read the config.";
+  t.logStep(job, `said: ${job.lastText}`);
+  expect(file().items[0].where).toBe("I'll read the config.");
+  job.activity = "Bash: git push";
+  t.logStep(job, 'ran Bash: {"command":"git push"}');
+  t.logStep(job, "result: ok");
+  expect(file().items[0].where).toBe("Last seen: Bash: git push");
+  // Killed, with newer words in the channel's file than in the list.
+  job.lastText = "Applying the migration.";
+  const next = team();
+  next.resumeAfterRestart();
+  expect(notes(ch.id)[1].text).toBe("**j1** (One) was stopped because Harmonia closed, before it could report. The last step I know of: Applying the migration.");
+});
+
+test("a job that still needs your OK says so when it's closed, and one that only said FINISHED shows no old step", async () => {
+  const t = team();
+  const ch = createChannel("out-say-ok", tmp);
+  t.startJob(ch, "murphy", { title: "Asks", brief: "stub-slow\n[x] stub-permission: Bash git push" });
+  await until(() => working(ch));
+  t.headOut(ch.id);
+  await until(() => steps(ch.id).length === 3);
+  for (const n of notes(ch.id).slice(1)) expect(n.text).toContain("It needs your OK for Bash(git push): the card is in");
+
+  const { closedText, noWords } = await import("../heading-out");
+  const job = fakeRun(t, ch, "leo", "Quiet") as any;
+  t.out = { on: false, items: [] };
+  t.headOut(ch.id);
+  const item = { ...t.out.items.find((i: any) => i.jobId === job.id), state: "done", where: noWords(true) };
+  expect(closedText([item])).toBe("**j2** (Quiet) is closed, and had ended by itself.\nIt said it's finished, and nothing more.");
+}, 20_000);

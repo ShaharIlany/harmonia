@@ -35,6 +35,8 @@
     const ltr = (s.replace(/@[\p{L}\d_]+/gu, "").match(/[A-Za-z]/g) || []).length;
     return rtl > ltr ? "rtl" : "ltr";
   };
+  // "Heading out" quotes reports in English lines, so there each line has its own direction (style.css).
+  const msgDir = (m) => (m.meta?.outNote ? `data-by-line dir="ltr"` : `dir="${textDir(m.text)}"`);
   const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   // ---------- Attached files ----------
   const fileSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
@@ -334,7 +336,7 @@
   function msgHtml(m, prev) {
     if (m.author === "system") {
       // Several lines: what stopped while you were heading out (listMessage in heading-out.ts).
-      if (m.text.includes("\n")) return `<div class="msg sys" data-id="${m.id}"><div class="md text" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}</div></div>`;
+      if (m.text.includes("\n")) return `<div class="msg sys" data-id="${m.id}"><div class="md text" ${msgDir(m)}>${window.renderMarkdown(m.text, { people: S.people })}</div></div>`;
       // A pause after too many handoffs: Continue wakes the teammates it held back, like a reply would.
       const p = m.meta && m.meta.paused;
       const go = p ? (p.status === "pending" ? ` <button class="btn default sm" data-continue="${m.id}">Continue</button>` : ` <button class="btn" disabled>${p.status === "replied" ? "You replied" : "Continued"}</button>`) : "";
@@ -360,7 +362,7 @@
       body = cardHtml(m, name);
     } else {
       body = `<div class="text" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}</div>`;
-      if (m.kind === "status") body = `<div class="text status-update" dir="${textDir(m.text)}">${window.renderMarkdown(m.text, { people: S.people })}</div>`;
+      if (m.kind === "status") body = `<div class="text status-update" ${msgDir(m)}>${window.renderMarkdown(m.text, { people: S.people })}</div>`;
       if (m.kind === "error") {
         const fix = AUTH_ERROR.test(m.text) && !/thinking|signature/i.test(m.text) ? `<button class="btn default sm" data-cli-login>Quick login to Claude CLI</button>` : "";
         const again = t && !(m.meta && m.meta.retried) ? `<button class="btn outline sm" data-retry="${m.id}">${ic("refresh", "sm")}Try again</button>` : "";

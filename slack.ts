@@ -121,6 +121,7 @@ export class SlackBridge {
   private socket?: SlackSocket;
   private botToken = "";
   private failed?: string; // the tokens couldn't be read
+  private early?: Event[]; // messages posted while Harmonia opens, before the tokens are read: they go out right after
   private seen = new Set<string>(); // messages already taken in (Slack redelivers when an ack is late)
   private names = new Map<string, string>(); // Slack user id → the name they go by
   private pairTries = new Map<string, number>();
@@ -165,7 +166,13 @@ export class SlackBridge {
 
   /** Connects, when the app is set up and on. */
   start() {
-    if (this.config?.enabled) void this.connect();
+    if (!this.config?.enabled) return;
+    this.early = [];
+    void this.connect().finally(() => {
+      const early = this.early ?? [];
+      this.early = undefined;
+      for (const e of early) this.onEvent(e);
+    });
   }
 
   stop() {
@@ -1577,6 +1584,7 @@ export class SlackBridge {
   /** Every server event: what happens in a linked channel goes to its Slack conversation. */
   onEvent(e: Event) {
     if (e.type === "channel") return this.marks.changed(e.channel); // its status or ClickUp task, in Slack's topic
+    if (this.early && e.type === "message") return void this.early.push(e);
     if (!this.config?.enabled || !this.botToken || !("channelId" in e)) return;
     const link = Object.values(this.links).find((l) => l.channelId === e.channelId);
     const ch = link && channels.get(link.channelId);
