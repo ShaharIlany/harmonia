@@ -34,7 +34,7 @@ beforeAll(async () => {
   debug = port();
   base = `http://127.0.0.1:${p}`;
   server = Bun.spawn([process.execPath, "server.ts"], { cwd: ROOT, stdout: "ignore", stderr: "ignore", env: { ...process.env, PORT: String(p), HARMONIA_STUB: "1", HARMONIA_USER: "Alex", HARMONIA_DATA: join(tmp, "data"), HOME: join(tmp, "home"), USERPROFILE: join(tmp, "home") } });
-  chrome = Bun.spawn([CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${debug}`, `--user-data-dir=${join(tmp, "profile")}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
+  chrome = Bun.spawn([CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", "--use-mock-keychain", `--remote-debugging-port=${debug}`, `--user-data-dir=${join(tmp, "profile")}`, "about:blank"], { stdout: "ignore", stderr: "ignore", env: { ...process.env, TZ: "UTC" } }); // bun test runs in UTC: so does the page
   for (let i = 0; i < 80; i++) {
     try {
       if ((await fetch(`${base}/`)).ok && (await fetch(`http://127.0.0.1:${debug}/json`)).ok) return;
@@ -234,5 +234,91 @@ test.skipIf(!has)("an empty subagent file opens to a line saying so; output bloc
   for (let i = 0; i < 20 && !said; i++) (said = await page.ev(`document.querySelector('.tx-nested .tx-empty:not([hidden])')?.textContent ?? ''`)), said || (await sleep(250));
   expect(said).toBe("No steps recorded.");
   expect(await page.ev(`(() => { const o = document.querySelector('.tx-out'); return o && getComputedStyle(o).unicodeBidi; })()`)).toBe("plaintext");
+  page.close();
+}, 30_000);
+
+test.skipIf(!has)("every timed line shows its time, with a day line where the day changes, and Load earlier doesn't repeat it", async () => {
+  const { job, file, ch } = await doneJob();
+  // Local times, so midnight is the browser's midnight.
+  const at = (day: number, h: number, m: number) => new Date(2026, 2, day, h, m).toISOString();
+  const line = (s: string, timestamp?: string) => JSON.stringify({ type: "assistant", timestamp, message: { role: "assistant", content: [{ type: "text", text: s }] } }) + "\n";
+  const call = JSON.stringify({ type: "assistant", timestamp: at(2, 23, 59), message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } }) + "\n";
+  writeFileSync(file, line("before", at(2, 23, 58)) + call + line("after", at(3, 0, 1)) + line("untimed"));
+  let page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1200);
+  const shape = () => page.ev(`[...document.querySelectorAll('.tx-items > *')].flatMap((x) => [...(x.querySelector(':scope > .day') ? ['day'] : []), x.querySelector('.tx-time')?.textContent ?? '-'])`);
+  expect(await shape()).toEqual(["day", "23:58", "23:59", "day", "00:01", "-"]);
+  expect(await page.ev(`document.querySelector('.tx-time').title`)).toContain("2026");
+  appendFileSync(file, line("later", at(3, 0, 2)) + line("next day", at(4, 9, 0)));
+  for (let i = 0; i < 40 && (await shape()).length < 9; i++) await sleep(250); // a finished job is polled slowly
+  expect((await shape()).slice(6)).toEqual(["00:02", "day", "09:00"]);
+  page.close();
+  // Five pages of one day: one day line, at the top, however much is loaded above.
+  writeFileSync(file, Array.from({ length: 12_000 }, (_, i) => line(`row ${i} ${"y".repeat(700)}`, at(2, 12, 0))).join(""));
+  page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1500);
+  const lines = () => page.ev(`[document.querySelectorAll('.tx-items .day').length, document.querySelector('.tx-items > *').firstElementChild.className]`);
+  expect(await lines()).toEqual([1, "day"]);
+  await page.ev(`document.querySelector('.tx-list').scrollTop = 0`);
+  await sleep(150);
+  await page.ev(`document.querySelector('.tx-earlier').click()`);
+  await sleep(700);
+  expect(await lines()).toEqual([1, "day"]);
+  page.close();
+}, 60_000);
+
+// Day lines past midnight. The page's clock is moved on, not waited for.
+const dayOf = (day: number, h: number, m: number, s = 0) => new Date(2026, 2, day, h, m, s).toISOString();
+const said = (s: string, timestamp: string) => JSON.stringify({ type: "assistant", timestamp, message: { role: "assistant", content: [{ type: "text", text: s }] } }) + "\n";
+const used = (id: string, name: string, input: object, timestamp: string) => JSON.stringify({ type: "assistant", timestamp, message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] } }) + "\n";
+const came = (id: string, timestamp: string) => JSON.stringify({ type: "user", timestamp, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } }) + "\n";
+/** A list's lines in order: a day line by its name, an entry by its time, and "" for an empty box left behind. */
+const linesOf = (list: string) => `[...document.querySelector('${list}').children].flatMap((x) => { const d = x.querySelector(':scope > .day'), t = x.querySelector('.tx-time'); return [...(d ? [d.textContent] : []), t?.textContent ?? '']; })`;
+
+test.skipIf(!has)("a page left open past midnight renames its day lines, with or without a new step", async () => {
+  const { job, file, ch } = await doneJob();
+  const now = new Date();
+  const at = (day: number, m: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, 0, m).toISOString();
+  writeFileSync(file, said("one", at(0, 0)));
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1200);
+  expect(await page.ev(linesOf(".tx-items"))).toEqual(["Today", "00:00"]);
+  await page.ev(`(() => { const D = Date, day = 864e5; window.Date = class extends D { constructor(...a) { super(...(a.length ? a : [D.now() + day])); } }; })()`);
+  await sleep(1500);
+  expect(await page.ev(linesOf(".tx-items"))).toEqual(["Yesterday", "00:00"]);
+  appendFileSync(file, said("two", at(1, 1)));
+  for (let i = 0; i < 40 && (await page.ev(linesOf(".tx-items"))).length < 4; i++) await sleep(250);
+  expect(await page.ev(linesOf(".tx-items"))).toEqual(["Yesterday", "00:00", "Today", "00:01"]);
+  page.close();
+}, 30_000);
+
+test.skipIf(!has)("a subagent's steps get a day line when they are on a later day than their call", async () => {
+  const { job, file, ch } = await doneJob();
+  const steps = join(file.slice(0, -".jsonl".length), "subagents", "agent-a1b2c3d4e5.jsonl");
+  writeFileSync(file, used("toolu_sub", "Agent", { description: "look" }, dayOf(2, 23, 59, 59)) + came("toolu_sub", dayOf(3, 0, 2)));
+  const inside = async (day: number) => {
+    writeFileSync(steps, said("first", dayOf(day, 0, 0)) + said("second", dayOf(day, 0, 1)));
+    const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+    await sleep(1200);
+    await page.ev(`document.querySelector('.tx-tool[data-sub]').open = true`);
+    await sleep(1200);
+    const got = await page.ev(linesOf(".tx-nested .tx-items"));
+    page.close();
+    return got;
+  };
+  expect(await inside(3)).toEqual(["Tuesday, March 3", "00:00", "00:01"]);
+  expect(await inside(2)).toEqual(["00:00", "00:01"]); // the call's own day: its line above says it
+}, 30_000);
+
+test.skipIf(!has)("a result that moves up into its call leaves no day line behind", async () => {
+  const { job, file, ch } = await doneJob();
+  // Over 2 MB, and the first page begins at the result: the call, a long line, is in the one before.
+  writeFileSync(file, used("t1", "Bash", { command: "x".repeat(200_000) }, dayOf(2, 23, 59)) + came("t1", dayOf(3, 0, 1)) + said("y".repeat(19_000), dayOf(3, 0, 2)).repeat(100));
+  const page = await open(`${base}/transcript.html?ch=${ch}&job=${job.id}`);
+  await sleep(1500);
+  expect((await page.ev(linesOf(".tx-items"))).slice(0, 3)).toEqual(["Tuesday, March 3", "00:01", "00:02"]);
+  await page.ev(`document.querySelector('.tx-earlier').click()`);
+  await sleep(1000);
+  expect((await page.ev(linesOf(".tx-items"))).slice(0, 4)).toEqual(["Monday, March 2", "23:59", "Tuesday, March 3", "00:02"]);
   page.close();
 }, 30_000);
