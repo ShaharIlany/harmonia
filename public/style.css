@@ -333,7 +333,7 @@ button.avatar { cursor: pointer; }
 
 /* ===================== Messages ===================== */
 /* #messages scrolls; its padding keeps the thread at most 820px wide and centred */
-.messages { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 16px max(24px, calc((100% - 772px) / 2)) 8px; display: flex; flex-direction: column; }
+.messages { flex: 1; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; padding: 16px max(24px, calc((100% - 772px) / 2)) 8px; display: flex; flex-direction: column; }
 .messages > :first-child { margin-top: auto; }
 .day { display: flex; align-items: center; gap: 12px; margin: 16px 0 4px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; flex: none; }
 .day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--border); }
