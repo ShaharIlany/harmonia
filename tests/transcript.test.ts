@@ -277,3 +277,17 @@ test("a last line that is whole JSON shows even with no newline after it; a half
   const q = await readTranscript(g);
   expect(texts(q.entries)).toEqual(["one"]);
 });
+
+test("each entry carries its line's own time, and none where the line has none", async () => {
+  const at = "2026-11-29T23:59:00Z";
+  const file = join(mkdtempSync(join(tmpdir(), "harmonia-tx-ts-")), "s.jsonl");
+  const rows = [
+    { type: "user", timestamp: at, isCompactSummary: true, message: { role: "user", content: "x" } },
+    { type: "user", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
+    { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "untimed" }] } },
+  ];
+  writeFileSync(file, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+  const { entries } = await readTranscript(file);
+  expect(entries.map((e) => [e.k, "ts" in e ? e.ts : undefined])).toEqual([["compact", at], ["result", at], ["text", undefined]]);
+  rmSync(join(file, ".."), { recursive: true, force: true });
+});

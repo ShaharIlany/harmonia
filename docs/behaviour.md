@@ -63,14 +63,16 @@ Denying a card left over on a job that has already ended doesn't change how it
 ended. A session never has two runs at once. (Jobs run with
 `--input-format stream-json`, and Harmonia closes their stdin at the answer.)
 
-**Job transcript.** The Transcript button on a job card (or in the Sessions panel)
-opens a side panel with what the job's Claude Code session did: its brief, the
-teammate's text and every tool call, collapsed to one line that opens to the input
-and result. While the job runs it follows new lines every 1.5 s; scroll up and it
-stops following and shows "New activity". Subagent calls open to their own steps.
-Long files load the end first, with "Load earlier" above. "Pop out" opens the same
-view as a page in the browser. It reads the session file Claude Code keeps on this
-Mac, so it shows nothing if that file is gone, and it doesn't show thinking. The
+**Job transcript.** The Transcript button on a job card (or in the Sessions
+panel) opens a side panel with what the job's Claude Code session did: its
+brief, the teammate's text and every tool call, collapsed to one line that opens
+to the input and result. Each entry shows the time the session file records for
+it (the full date on hover), with a line where the day changes. While the job
+runs it follows new lines every 1.5 s; scroll up and it stops following and
+shows "New activity". Subagent calls open to their own steps. Long files load
+the end first, with "Load earlier" above. "Pop out" opens the same view as a
+page in the browser. It reads the session file Claude Code keeps on this Mac, so
+it shows nothing if that file is gone, and it doesn't show thinking. The
 transcript API only answers requests addressed to this server's own host name.
 
 **Waiting on you.** The button next to Sessions lists what the open channel needs
@@ -245,6 +247,28 @@ Jobs and memories stay.
   whoever is left is stopped, with the last known step in the list.
   Click the bar for the list: chat, teammate, what stopped, where it was, or
   that it failed.
+  - Each teammate with a running job says in that job's chat that it's closing
+    it, and once it has stopped, that it's closed, with what's done and what's
+    left in short (the lines the job gave when it was asked to stop), and what
+    it still needs your OK for. When that isn't all of the report, it ends with
+    "…" and says the whole one is on the job's card. A job that failed, left no
+    report or was cut off says that, with its last known step, and why it was cut
+    off: it didn't stop in time, you sent the list, or Harmonia closed. Several
+    jobs of one teammate in a chat share the two messages. When everything has
+    stopped and the list is saved, the chat you pressed the button in says it's
+    safe to close, and what's left in each job: teammate, chat, job, and what it
+    said is left. A finished job is only counted, unless its report has anything
+    that isn't clearly under Done or Left: then it's named too, with its card to
+    read. It names 10, first those that weren't saved (failed, cut off or
+    without a report), and says how many more there are. The bar counts the ones
+    not saved, too. It also names replies that were cut off. With no chat open, it's
+    the first chat that had something going. A linked Slack channel gets all of
+    these. Harmonia writes them itself: no model run, nobody is woken, and they
+    don't count towards the pause. What it couldn't say because the app closed
+    comes at the next start.
+  - A job can only read that it should stop between two tool calls, so one in the
+    middle of a long command stops when that ends, or after the 5 minutes. It posts
+    no progress updates meanwhile.
   - While it's on, you can write as usual, and the teammates answer briefly.
     No job starts or goes on, whoever asks (a teammate, a card, Try again,
     Slack, MCP). Allow on a card is kept, and the job goes on with it later.
@@ -321,6 +345,14 @@ Jobs and memories stay.
   per browser. A muted channel still notifies you when a teammate needs your OK.
   A message's hover buttons (react, reply, feedback, ⋯) sit beside it, never over
   its text. Esc or × closes the side panel (Sessions or Waiting on you).
+- **Long chats:** only the last 100 messages of a chat are drawn, so a chat with
+  thousands stays as fast as a short one. Older ones are added above as you
+  scroll up, without moving what you're reading (also when a picture above it
+  loads late), and when you jump to one. Home and End (⌘↑ and ⌘↓ on a Mac) go to
+  the chat's first and last message. Back at the end they're taken off again, except from a message you opened, selected
+  text in or are focused on. In a browser, ⌘F (Ctrl+F) draws the whole chat
+  first, so the browser's find sees all of it; its menu's Find only sees what's
+  drawn. The Mac app has no find.
 - **No chat open:** Esc first cancels what's open, one thing a press (the @
   picker, a menu or dialog, a reply, the transcript, the side panel). A side
   panel docked beside the chat is left as it is, unless the focus is in it: only

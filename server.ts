@@ -540,7 +540,7 @@ Bun.serve({
 
       // "Heading out" (heading-out.ts), and the two ways back. Pressed again, or in a second window, each does nothing.
       if (p === "/api/heading-out" && post) {
-        team.headOut();
+        team.headOut(typeof body.channelId === "string" ? body.channelId : undefined);
         return json(team.headingOut());
       }
       if (p === "/api/heading-out/resume" && post) return json({ skipped: team.resumeStopped() });

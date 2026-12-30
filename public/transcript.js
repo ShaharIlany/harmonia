@@ -10,6 +10,24 @@
   };
   const dir = (s) => (/[֐-ࣿיִ-﷿ﹰ-﻿]/.test(s) ? "rtl" : "auto");
   const md = (text) => `<div class="md text" dir="${dir(text)}">${window.renderMarkdown(text, { people: {} })}</div>`;
+  // Times read as in the chat (fmtTime, fmtDay and msgInfo in app.js, which this page's own window doesn't load). The
+  // formatters are made once: a page draws up to MAX_NODES times.
+  const HOUR = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const DATE = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
+  const DAY = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long" });
+  /** When the session's record says an entry happened, or nothing: a time is never made up. */
+  const when = (e) => {
+    const d = new Date(e.ts || NaN);
+    return isNaN(d) ? undefined : d;
+  };
+  const timeTag = (d) => (d ? `<time class="tx-time" datetime="${d.toISOString()}" title="${DATE.format(d)} ${HOUR.format(d)}">${HOUR.format(d)}</time>` : "");
+  const dayName = (d) => {
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    if (d.toDateString() === new Date().toDateString()) return "Today";
+    return d.toDateString() === y.toDateString() ? "Yesterday" : DAY.format(d);
+  };
+  const dayNode = (d) => Object.assign(el(`<div class="day"><span>${dayName(d)}</span></div>`), { at: d });
   const STATUS = { running: ["Running", "run"], done: ["Done", "ok"], failed: ["Failed", "bad"], stopped: ["Stopped", "off"], blocked: ["Needs permission", "warn"], gone: ["Not kept", "off"] };
 
   const POLL_MS = 1500;
@@ -75,13 +93,14 @@
     }
 
     function toolNode(e, chunk) {
-      const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">${esc(e.name)}</span><span class="sum">${esc(e.summary)}</span><span class="pending" title="No result yet">⋯</span></summary></details>`);
+      const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">${esc(e.name)}</span><span class="sum">${esc(e.summary)}</span><span class="pending" title="No result yet">⋯</span>${timeTag(when(e))}</summary></details>`);
       if (e.input && e.input !== "{}") box.append(el(`<pre class="tx-in">${esc(e.input)}</pre>`));
       const mate = orphans.get(e.id);
       const pend = box.querySelector(".pending");
       if (mate) {
         result(box, mate.entry);
-        mate.node.remove();
+        const row = mate.node.parentNode; // its day box goes with it, or a day line stays with nothing under it
+        (row.className === "tx-day" ? row : mate.node).remove();
         orphans.delete(e.id);
         pend.remove();
       } else pending.set(e.id, { box, pend });
@@ -92,12 +111,12 @@
     function node(e, chunk) {
       if (e.k === "text") {
         const who = lastKind !== "text" && agent ? `<div class="who">${esc(agent.name)}</div>` : "";
-        return el(`<div class="tx-text" style="--t:${esc(agent ? agent.color : "var(--muted-foreground)")}">${who}${md(e.text)}</div>`);
+        return el(`<div class="tx-text" style="--t:${esc(agent ? agent.color : "var(--muted-foreground)")}">${who}${md(e.text)}${timeTag(when(e))}</div>`);
       }
       if (e.k === "prompt") {
         const first = chunk.from === 0 && chunk.prompts++ === 0; // the first prompt of the file is the brief
         const one = e.text.replace(/\s+/g, " ").slice(0, 110);
-        const box = el(`<details class="tx-prompt"><summary>${ic("right", "sm chev")}<span class="badge">${first ? "Brief" : "Prompt"}</span><span class="sum">${esc(one)}</span></summary></details>`);
+        const box = el(`<details class="tx-prompt"><summary>${ic("right", "sm chev")}<span class="badge">${first ? "Brief" : "Prompt"}</span><span class="sum">${esc(one)}</span>${timeTag(when(e))}</summary></details>`);
         box.append(el(md(e.text)));
         return box;
       }
@@ -112,12 +131,12 @@
           if (n) n.finish();
           return null;
         }
-        const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">Result</span><span class="sum">${esc(e.text.replace(/\s+/g, " ").slice(0, 110))}</span></summary></details>`);
+        const box = el(`<details class="tx-tool"><summary>${ic("right", "sm chev")}<span class="badge mono">Result</span><span class="sum">${esc(e.text.replace(/\s+/g, " ").slice(0, 110))}</span>${timeTag(when(e))}</summary></details>`);
         result(box, e);
         orphans.set(e.id, { node: box, entry: e });
         return box;
       }
-      if (e.k === "compact") return el(`<div class="tx-divider">Conversation compacted</div>`);
+      if (e.k === "compact") return el(`<div class="tx-divider">Conversation compacted${timeTag(when(e))}</div>`);
       return el(`<div class="tx-divider">${esc(e.text)}</div>`);
     }
 
@@ -133,7 +152,9 @@
           if (!box.open || nested.has(id)) return;
           const inner = el(`<div class="tx-list tx-nested"></div>`);
           box.append(inner);
-          const f = feed(inner, { ch: o.ch, job: o.job, sub: agentId, agent, nested: true });
+          const called = box.querySelector("summary > .tx-time");
+          const since = called ? new Date(called.dateTime).toDateString() : undefined;
+          const f = feed(inner, { ch: o.ch, job: o.job, sub: agentId, agent, nested: true, since });
           nested.set(id, f);
           if (!pending.has(id)) f.finish(); // its call already has its result: read what's there and stop
         });
@@ -161,8 +182,16 @@
           const n = node(e, chunk);
           if (!n) continue;
           if (e.k === "tool") chunk.tools.push({ id: e.id, box: n });
-          chunk.nodes.push(n);
-          frag.append(n);
+          // A timed entry sits in a box that days() can put a day line in, so the page keeps one child per entry.
+          const d = when(e);
+          let row = n;
+          if (d) {
+            row = el(`<div class="tx-day"></div>`);
+            row.append(n);
+            row.at = d;
+          }
+          chunk.nodes.push(row);
+          frag.append(row);
           lastKind = e.k;
         }
         return { chunk, frag };
@@ -176,6 +205,21 @@
       } else {
         items.append(...made.map((m) => m.frag));
         chunks.push(...made.map((m) => m.chunk));
+      }
+      days();
+    }
+
+    // Whether an entry opens a new day depends on what is above it, which comes and goes (Load earlier, the cap). A
+    // subagent's steps start from their call's day.
+    function days() {
+      let day = o.since;
+      for (const row of items.children) {
+        if (!row.at) continue;
+        const d = row.at.toDateString();
+        const line = row.firstChild?.className === "day" ? row.firstChild : null;
+        if (d === day) line?.remove();
+        else if (!line) row.prepend(dayNode(row.at));
+        day = d;
       }
     }
 
@@ -199,6 +243,7 @@
         n -= c.nodes.length;
         drop(c);
       }
+      days(); // the new top line gets its day back
     }
     function trimEnd() {
       let n = count();
@@ -385,6 +430,13 @@
     const view = el(`<div class="tx-view"></div>`);
     view.append(head, list);
     root.replaceChildren(view);
+    // "Today" turns into "Yesterday" with nothing new to draw. A timer overdue after sleep runs on waking.
+    const clock = setInterval(() => {
+      for (const line of root.querySelectorAll(".day")) {
+        const name = dayName(line.at);
+        if (line.textContent !== name) line.firstChild.textContent = name;
+      }
+    }, 1000);
     const f = feed(list, {
       ch: o.ch,
       job: o.job,
@@ -397,6 +449,7 @@
     });
     return {
       destroy() {
+        clearInterval(clock);
         f.destroy();
         root.replaceChildren();
       },

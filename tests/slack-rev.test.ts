@@ -31,3 +31,28 @@ test("a run that can't start is told in the app, not in the linked Slack convers
   team.post(ch, { author: "system", text: "Anything else" }); // the link works
   expect(sent).toEqual(["C1: _Anything else_"]);
 });
+
+// "Heading out" says at the next start what it couldn't when the app closed, and the tokens take a moment to read.
+test("what's posted while Harmonia opens reaches Slack once it's connected", async () => {
+  const sent: string[] = [];
+  let connected = () => {};
+  const bridge = Object.assign(new SlackBridge({ emit() {}, log() {} } as any) as any, {
+    config: { enabled: true },
+    connect: () => new Promise<void>((done) => (connected = done)),
+    postAs: (look: any, _to: string, content: { markdown: string }) => sent.push(`${look?.name}: ${content.markdown}`),
+  });
+  const team = new Team((e) => bridge.onEvent(e), "http://127.0.0.1:1") as any;
+  const ch = createChannel("early", "/tmp");
+  bridge.links = { C1: { channelId: ch.id, conversationId: "C1" } };
+  bridge.start();
+  team.out = { on: true, since: 5, items: [] };
+  team.tell(ch, "murphy", "closed", "j1 is closed.");
+  expect(sent).toEqual([]);
+  bridge.botToken = "fake";
+  connected();
+  await Bun.sleep(1);
+  expect(sent).toEqual(["Murphy: j1 is closed."]);
+  team.tell(ch, "murphy", "closed", "j1 is closed.");
+  team.tell(ch, "system", "all", "All closed.");
+  expect(sent).toEqual(["Murphy: j1 is closed.", "undefined: _All closed._"]);
+});
